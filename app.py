@@ -9,6 +9,8 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from analytics.buyback import buyback_rows, calendar, market_summary, stock_history, stock_stats
 from analytics.common import latest_quote_date, latest_trade_date, market_status
+from analytics.holders import refresh_state as holders_refresh_state
+from analytics.holders import screen_holders, start_refresh as start_holders_refresh
 from analytics.macro import macro_dashboard
 from analytics.market import overview, sector_stats
 from analytics.screener import screen
@@ -217,6 +219,28 @@ def api_shareholders(code):
     except Exception as exc:
         traceback.print_exc()
         return fail(f"股东数据失败: {exc}")
+
+
+@app.route("/api/holders")
+def api_holders():
+    try:
+        return ok(screen_holders(request.args.to_dict()))
+    except Exception as exc:
+        traceback.print_exc()
+        return fail(f"股东选股失败: {exc}")
+
+
+@app.route("/api/holders/refresh", methods=["GET", "POST"])
+def api_holders_refresh():
+    try:
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            started = start_holders_refresh(body.get("codes"))
+            return ok({"started": started, **holders_refresh_state()})
+        return ok(holders_refresh_state())
+    except Exception as exc:
+        traceback.print_exc()
+        return fail(f"股东数据同步失败: {exc}")
 
 
 @app.route("/api/search")

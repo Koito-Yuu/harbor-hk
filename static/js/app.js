@@ -52,6 +52,11 @@
     shortSort: 'ratio',
     moverTab: 'gainers',
     stockRange: 250,
+    macroRange: '3y',
+    holders: null,
+    holderPreset: 'all',
+    holderFilters: {},
+    holderRefreshTimer: null,
     stockCode: null,
     screenerPreset: 'all',
     syncTimer: null,
@@ -507,6 +512,7 @@
     macro: ['宏观环境', 'MACRO & LIQUIDITY'],
     stock: ['个股透视', 'SINGLE STOCK DECK'],
     screener: ['机会筛选', 'MULTI-FACTOR SCREENER'],
+    holders: ['股东选股', 'OWNERSHIP SCREENER'],
   };
 
   function goto(view, arg) {
@@ -526,12 +532,16 @@
     $('#pageTitle').textContent = title;
     $('#pageSub').textContent = sub;
     if (view === 'overview') loadOverview();
-    else if (view === 'buyback') loadBuyback();
-    else if (view === 'short') loadShort();
-    else if (view === 'signals') loadSignals();
-    else if (view === 'macro') loadMacro();
-    else if (view === 'stock') loadStock(arg || state.stockCode || '00700');
-    else if (view === 'screener') loadScreener(state.screenerPreset || 'all');
+    else {
+      ensureTicker();
+      if (view === 'buyback') loadBuyback();
+      else if (view === 'short') loadShort();
+      else if (view === 'signals') loadSignals();
+      else if (view === 'macro') loadMacro();
+      else if (view === 'stock') loadStock(arg || state.stockCode || '00700');
+      else if (view === 'screener') loadScreener(state.screenerPreset || 'all');
+      else if (view === 'holders') loadHolders();
+    }
     setTimeout(resizeCharts, 80);
   }
 
@@ -546,6 +556,15 @@
     } catch (err) {
       showError(`市场概览加载失败：${err.message}`);
     }
+  }
+
+  async function ensureTicker() {
+    if (state.overview) { renderTicker(state.overview.indices || []); return; }
+    try {
+      const d = await api('/api/overview');
+      state.overview = d;
+      renderTicker(d.indices || []);
+    } catch (_) {}
   }
 
   function renderOverview(d) {
@@ -854,7 +873,7 @@
   /* ---------------- macro & liquidity ---------------- */
   async function loadMacro() {
     if (state.macro) { renderMacro(state.macro); return; }
-    $('#macroKpis').innerHTML = '<div class="panel loading-panel" style="grid-column:span 5">正在同步 HKMA / HKAB / FRED 宏观数据…</div>';
+    $('#macroKpis').innerHTML = '<div class="panel loading-panel" style="grid-column:1/-1">正在同步 HKMA / HKAB / FRED 宏观数据…</div>';
     try {
       const d = await api('/api/macro');
       state.macro = d;
@@ -867,7 +886,7 @@
 
   function renderMacro(d) {
     const s = d.snapshot || {};
-    $('#macroAsOf').textContent = `HIBOR ${d.data_dates?.HIBOR_1M || '—'} · 美债 ${d.data_dates?.US10Y || '—'}`;
+    $('#macroAsOf').textContent = `总结余 ${d.data_dates?.AGG_BALANCE || '—'}`;
     $('#hiborAsOf').textContent = d.hibor_curve?.date || '—';
     $('#macroKpis').innerHTML = [
       kpi('HIBOR 1M', num(s.hibor_1m, 2), '%', `3M ${num(s.hibor_3m, 2)}% · O/N ${num(s.hibor_on, 2)}%`),
@@ -875,6 +894,8 @@
       kpi('美债 10Y', num(s.us10, 2), '%', `2Y ${num(s.us2, 2)}% · 30Y ${num(s.us30, 2)}%`),
       kpi('2s10s 曲线', num(s.curve, 2), 'pp', s.curve != null && s.curve >= 0 ? '正斜率' : '倒挂'),
       kpi('港股风险溢价', num(s.erp, 2), 'pp', `盈利收益率 ${num(s.earnings_yield, 1)}%`),
+      kpi('USD/HKD', num(s.usdhkd, 3), '', `弱方 7.85 · 强方 7.75`),
+      kpi('VIX', num(s.vix, 1), '', `实际利率 ${num(s.tips, 2)}% · SOFR ${num(s.sofr, 2)}%`),
     ].join('');
     renderMacroLiquidity(d);
     renderYieldCurve(d);
@@ -901,38 +922,69 @@
   function renderMacroLiquidity(d) {
     const c = chart('chartMacroLiquidity');
     if (!c) return;
-    const agg = (d.series?.agg || []).map(r => [r.date, r.value]);
-    const us = (d.series?.us10 || []).slice(-380).map(r => [r.date, r.value]);
-    c.setOption({
-      animationDuration: 500,
-      grid: { left: 8, right: 14, top: 46, bottom: 6, containLabel: true },
-      legend: { left: 'center', top: 2, itemGap: 14, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 12 } },
-      tooltip: tip({ trigger: 'axis', formatter: ps => {
-        const dt = ps[0]?.axisValue || '';
-        return `<div style="font-size:12px;color:${C.muted};margin-bottom:4px">${String(dt).slice(0,10)}</div>` +
-          ps.map(p => `<div style="font-family:${MONO}">${p.seriesName} <b style="color:${p.color}">${num(p.value?.[1], 2)}${p.seriesName.includes('总结余') ? ' 亿' : '%'}</b></div>`).join('');
-      }}),
-      xAxis: timeAxisX(),
-      yAxis: [
-        axisY({ name: '亿港元', nameTextStyle: { color: C.dim, fontSize: 11 } }),
-        axisY({ name: '美债10Y %', nameTextStyle: { color: C.dim, fontSize: 11 }, splitLine: { show: false } }),
-      ],
-      series: [
-        { name: '总结余', type: 'line', data: agg, showSymbol: false, smooth: true,
-          lineStyle: { color: C.gold, width: 1.5 },
-          areaStyle: { color: new echarts.graphic.LinearGradient(0,0,0,1,[
-            { offset: 0, color: rgba(C.gold,.16) }, { offset: 1, color: rgba(C.gold,0) }]) } },
-        { name: '美债10Y', type: 'line', yAxisIndex: 1, data: us, showSymbol: false, smooth: true,
-          lineStyle: { color: C.cyan, width: 1.4 } },
-      ],
-    });
+    const all = (d.series?.agg || []).map(r => ({ date: r.date, v: r.value || 0 })).filter(r => r.v > 0);
+    if (!all.length) return;
     const s = d.snapshot || {};
+    const lastTs = Date.parse(all[all.length - 1].date);
+    const span = state.macroRange === '1y' ? 365 : state.macroRange === '3y' ? 1095 : null;
+    const rows = span ? all.filter(r => (lastTs - Date.parse(r.date)) / 864e5 <= span) : all;
+    const vals = rows.map(r => +r.v.toFixed(1));
+    const latest = vals[vals.length - 1];
+    const first = vals[0];
+    const avg = vals.reduce((a, b) => a + b, 0) / (vals.length || 1);
+    const min = Math.min(...vals), max = Math.max(...vals);
+    const maxRow = rows[vals.indexOf(max)] || rows[rows.length - 1];
+    const chg = first ? (latest / first - 1) * 100 : null;
+    const rank = vals.length ? vals.filter(v => v <= latest).length / vals.length * 100 : 0;
+    c.setOption({
+      animationDuration: 650,
+      grid: { left: 8, right: 18, top: 30, bottom: 6, containLabel: true },
+      tooltip: tip({ trigger: 'axis', formatter: ps => {
+        const p = ps[0];
+        if (!p) return '';
+        return `<div style="font-size:11px;color:${C.muted};margin-bottom:3px">${String(p.axisValue).slice(0, 10)}</div>
+          <div>银行体系总结余 <b style="font-family:${MONO};color:${C.gold}">${num(p.value?.[1], 0)} 亿港元</b></div>`;
+      } }),
+      xAxis: timeAxisX(),
+      yAxis: axisY({
+        splitNumber: 4,
+        axisLabel: { color: C.dim, fontSize: 11, fontFamily: MONO, formatter: v => num(v, 0) },
+      }),
+      series: [{
+        name: '总结余', type: 'line', showSymbol: false, smooth: true,
+        data: rows.map(r => [r.date, +r.v.toFixed(1)]),
+        lineStyle: { color: C.gold, width: 1.8 },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: rgba(C.gold, .18) }, { offset: 1, color: rgba(C.gold, 0) },
+        ]) },
+        markLine: {
+          silent: true, symbol: 'none',
+          label: { position: 'insideStartTop', color: C.dim, fontSize: 10, formatter: `区间均值 ${num(avg, 0)}` },
+          lineStyle: { color: rgba(C.gold, .32), type: 'dashed', width: 1 },
+          data: [{ yAxis: +avg.toFixed(1) }],
+        },
+        markPoint: {
+          symbol: 'circle', symbolSize: 8, label: { show: false },
+          itemStyle: { color: C.gold, borderColor: C.panel, borderWidth: 2 },
+          data: [
+            { coord: [rows[rows.length - 1].date, latest] },
+            {
+              coord: [maxRow.date, +maxRow.v.toFixed(1)],
+              symbolSize: 6,
+              itemStyle: { color: rgba(C.muted, .65), borderColor: C.panel, borderWidth: 1.5 },
+              label: { show: true, position: 'top', color: C.dim, fontSize: 10, formatter: `峰值 ${num(max, 0)}` },
+            },
+          ],
+        },
+      }],
+    }, true);
     $('#macroLiquidityFoot').innerHTML = `
-      <span>总结余 <b>${num((s.agg_balance || 0)/100, 0)} 亿</b></span>
-      <span>近四年分位 <b>${num(s.agg_percentile, 0)}%</b></span>
+      <span>最新 <b>${num(latest, 0)} 亿</b></span>
+      <span>区间变化 <b class="${chg == null ? 'soft' : chg >= 0 ? 'up' : 'down'}">${chg == null ? '—' : (chg > 0 ? '+' : '') + num(chg, 1) + '%'}</b></span>
+      <span>区间低 / 高 <b>${num(min, 0)} / ${num(max, 0)} 亿</b></span>
+      <span>区间分位 <b>${num(rank, 0)}%</b></span>
       <span>HIBOR 1M <b>${num(s.hibor_1m, 2)}%</b></span>
-      <span>HKMA 基准 <b>${num(s.base_rate, 2)}%</b></span>
-      <span>SOFR <b>${num(s.sofr, 2)}%</b></span>`;
+      <span>HKMA 基准 <b>${num(s.base_rate, 2)}%</b></span>`;
   }
 
   function renderYieldCurve(d) {
@@ -956,8 +1008,13 @@
   function renderHsiUs(d) {
     const c = chart('chartHsiUs');
     if (!c) return;
-    const hsi = (d.series?.hsi || []).map(r => [r.date, r.value]);
-    const us = (d.series?.us10 || []).slice(-260).map(r => [r.date, r.value]);
+    const hsiAll = (d.series?.hsi || []).map(r => [r.date, r.value]);
+    const usAll = (d.series?.us10 || []).map(r => [r.date, r.value]);
+    if (!hsiAll.length || !usAll.length) return;
+    const start = [hsiAll[0][0], usAll[0][0]].sort().pop();
+    const end = [hsiAll[hsiAll.length - 1][0], usAll[usAll.length - 1][0]].sort()[0];
+    const hsi = hsiAll.filter(r => r[0] >= start && r[0] <= end);
+    const us = usAll.filter(r => r[0] >= start && r[0] <= end);
     c.setOption({
       animationDuration: 400,
       grid: { left: 8, right: 14, top: 40, bottom: 6, containLabel: true },
@@ -1016,13 +1073,20 @@
   }
 
   function renderMacroSignals(signals) {
-    $('#macroSignals').innerHTML = signals.map(s => `
-      <div class="macro-signal-row">
-        <span class="ms-name">${esc(s.name)}</span>
-        <span class="ms-value">${macroSignalValue(s)}</span>
-        <span class="ms-change">${macroSignalChange(s)}</span>
-        <span class="ms-read">${tag(s.tone, macroToneClass(s.tone))}${esc(s.text)}</span>
-      </div>`).join('');
+    $('#macroSignals').innerHTML = signals.map((s, i) => {
+      const tone = macroToneClass(s.tone);
+      return `<div class="macro-signal" style="--i:${i}">
+        <div class="ms-top">
+          <span class="ms-name">${esc(s.name)}</span>
+          <b class="ms-value">${macroSignalValue(s)}</b>
+          <span class="ms-change ${tone}">${macroSignalChange(s)}</span>
+        </div>
+        <div class="ms-desc">
+          ${tag(s.tone, tone)}
+          <p>${esc(s.text)}</p>
+        </div>
+      </div>`;
+    }).join('');
   }
 
   /* ---------------- signal center ---------------- */
@@ -2048,6 +2112,184 @@
     $$('#screenerTable tr[data-code]').forEach(tr => tr.addEventListener('click', () => goto('stock', tr.dataset.code)));
   }
 
+  /* ---------------- shareholder screener ---------------- */
+  async function loadHolders(preset) {
+    const p = preset || state.holderPreset || 'all';
+    state.holderPreset = p;
+    const params = new URLSearchParams({ preset: p, limit: '200' });
+    const read = id => { const el = $(id); return el ? el.value.trim() : ''; };
+    const map = {
+      mcap_min: '#holderMcap', top5_min: '#holderTop5', net: '#holderNet',
+      sector: '#holderSector', sort: '#holderSort', q: '#holderSearch',
+    };
+    Object.entries(map).forEach(([k, sel]) => {
+      const v = read(sel);
+      if (v !== '' && v != null) params.set(k, v);
+    });
+    try {
+      const d = await api('/api/holders?' + params.toString());
+      state.holders = d;
+      renderHolders(d);
+      checkHolderRefresh();
+      clearError();
+    } catch (err) {
+      showError(`股东选股加载失败：${err.message}`);
+    }
+  }
+
+  function holderTone(text) {
+    const m = (state.holders && state.holders.tag_tones) || {};
+    return m[text] || (text.includes('增持') ? 'green' : text.includes('减持') ? 'red' : '');
+  }
+
+  function holderNetText(v) {
+    if (v == null || !Number.isFinite(v) || v === 0) return '—';
+    return `${v > 0 ? '+' : ''}${num(v / 1e8, 2)}亿`;
+  }
+
+  function holderPresetMeta() {
+    return {
+      all: ['全部披露', '5%+ 股东名单'],
+      net_buy: ['净增持', '12个月净买入'],
+      founder_buy: ['创始人增持', '管理层加仓'],
+      foreign_buy: ['外资增持', '外资/战略加仓'],
+      concentrated: ['高集中度', '前五大 ≥ 50%'],
+      institution: ['机构重仓', '外资 + 中资 ≥ 30%'],
+      recent_sell: ['净减持', '12个月净卖出'],
+    };
+  }
+
+  function renderHolders(d) {
+    const s = d.summary || {};
+    const cov = s.core_total ? Math.round((s.core_loaded / s.core_total) * 100) : 0;
+    $('#holderKpis').innerHTML = [
+      kpi('披露覆盖', `${s.core_loaded || 0}`, `/ ${s.core_total || 0}`, `全量缓存 ${s.total_loaded || 0} 只`),
+      kpi('近12月净增持', int(s.net_buy), '只', '12个月净买入金额 > 0'),
+      kpi('创始人增持', int(s.founder_buy), '只', '创始人/管理层 12 月净增持'),
+      kpi('高集中度', int(s.concentrated), '只', '前五大股东合计 ≥ 50%'),
+      kpi('机构重仓', int(s.institution), '只', '外资 + 中资 ≥ 30%'),
+    ].join('');
+
+    $('#holderCovered').textContent = s.core_loaded || 0;
+    $('#holderCoreTotal').textContent = s.core_total || 0;
+    $('#holderCoverageBar').style.width = `${cov}%`;
+    $('#holderCoverageAsOf').textContent = s.last_fetch ? `更新 ${String(s.last_fetch).slice(0, 10)}` : '暂无缓存';
+    $('#holderRefreshState').textContent = s.last_fetch
+      ? `最近缓存 ${String(s.last_fetch).slice(0, 16)} · 覆盖 ${cov}%`
+      : '尚未缓存股东数据，点击「补齐核心池」开始';
+
+    const meta = holderPresetMeta();
+    $('#holderPresets').innerHTML = (d.presets || []).map(p => {
+      const m = meta[p.key] || [p.label, ''];
+      return `<button class="preset ${p.key === d.preset ? 'on' : ''}" data-preset="${p.key}">
+        <em>${p.key === d.preset ? 'ACTIVE' : ''}</em><b>${m[0]}</b><span>${m[1]}</span>
+      </button>`;
+    }).join('');
+    $$('#holderPresets .preset').forEach(b => b.addEventListener('click', () => loadHolders(b.dataset.preset)));
+
+    const sectorEl = $('#holderSector');
+    if (sectorEl && !sectorEl.dataset.filled) {
+      const set = d.sectors || [...new Set((d.rows || []).map(r => r.sector).filter(Boolean))].sort();
+      sectorEl.innerHTML = '<option value="">全部</option>' + set.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+      sectorEl.dataset.filled = '1';
+    }
+
+    $('#holderMeta').textContent = `命中 ${d.count || 0} 只 · 点击行查看个股`;
+    if (!d.rows || !d.rows.length) {
+      $('#holderTable').innerHTML = '<div class="empty"><b>暂无匹配标的</b><span>先补齐核心池股东披露，或放宽集中度与市值条件</span></div>';
+      return;
+    }
+    $('#holderTable').innerHTML = `<table class="data-table holder-table">
+      <thead><tr>
+        <th class="l">#</th><th class="l">标的</th><th class="sortable">市值(亿)</th>
+        <th class="sortable">前五大</th><th class="sortable">外资/战略</th><th class="sortable">中资</th><th class="sortable">创始人</th>
+        <th class="sortable">12月净变动</th><th class="l">最近披露</th><th class="l">信号</th>
+      </tr></thead>
+      <tbody>${d.rows.map((r, i) => {
+        const dirTone = r.last_direction === '增持' ? 'green' : r.last_direction === '减持' ? 'red' : '';
+        return `<tr class="clickable" data-code="${esc(r.code)}">
+          <td class="l"><span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span></td>
+          <td class="l"><div class="name">${esc(r.name)}</div><div class="code">${esc(r.code)}.HK · ${esc(r.sector)}</div></td>
+          <td data-v="${r.market_cap}">${mcap(r.market_cap)}</td>
+          <td data-v="${r.top5_pct}" class="em">${num(r.top5_pct, 1)}%</td>
+          <td data-v="${r.foreign_pct}">${num(r.foreign_pct, 1)}%</td>
+          <td data-v="${r.china_pct}">${num(r.china_pct, 1)}%</td>
+          <td data-v="${r.founder_pct}">${num(r.founder_pct, 1)}%</td>
+          <td data-v="${r.net_value}" class="${r.net_value > 0 ? 'up' : r.net_value < 0 ? 'down' : 'soft'}">
+            <b class="net-v">${holderNetText(r.net_value)}</b>
+            <small>${r.net_pct == null ? '—' : num(r.net_pct, 2) + '% 股本'}</small>
+          </td>
+          <td class="l"><span class="hd-date">${r.last_date ? esc(String(r.last_date).slice(5)) : '—'}</span>${['增持', '减持'].includes(r.last_direction) ? tag(r.last_direction, dirTone) : ''}</td>
+          <td class="l">${(r.tags || []).map(t => tag(t, holderTone(t))).join('')}</td>
+        </tr>`;
+      }).join('')}</tbody></table>`;
+  }
+
+  function updateHolderRefreshUI(st) {
+    const btn = $('#holderRefresh');
+    const txt = $('#holderRefreshText');
+    const host = $('#holderRefreshState');
+    const pct = st.total ? Math.round((st.done / st.total) * 100) : 0;
+    if (st.running) {
+      if (btn) { btn.disabled = true; btn.classList.add('syncing'); }
+      if (txt) txt.textContent = `同步中 ${pct}%`;
+      if (host) host.innerHTML = `<span class="spin"></span>${esc(st.message || '正在同步')} · ${pct}%`;
+    } else {
+      if (btn) { btn.disabled = false; btn.classList.remove('syncing'); }
+      if (txt) txt.textContent = '补齐核心池';
+    }
+  }
+
+  async function pollHolderRefresh(reloadOnDone = false) {
+    clearTimeout(state.holderRefreshTimer);
+    try {
+      const st = await api('/api/holders/refresh');
+      updateHolderRefreshUI(st);
+      if (st.running) {
+        state.holderRefreshTimer = setTimeout(() => pollHolderRefresh(true), 1200);
+      } else if (reloadOnDone) {
+        state.holders = null;
+        loadHolders();
+        toast(st.message || '股东数据已更新');
+      }
+    } catch (_) {
+      state.holderRefreshTimer = setTimeout(() => pollHolderRefresh(reloadOnDone), 2500);
+    }
+  }
+
+  async function checkHolderRefresh() {
+    try {
+      const st = await api('/api/holders/refresh');
+      updateHolderRefreshUI(st);
+      if (st.running) pollHolderRefresh(true);
+    } catch (_) {}
+  }
+
+  async function startHolderRefresh() {
+    try {
+      const st = await api('/api/holders/refresh', { method: 'POST', body: JSON.stringify({}) });
+      toast(st.started ? '已开始补齐核心池股东数据' : (st.message || '同步任务进行中'));
+      updateHolderRefreshUI(st);
+      if (st.running) pollHolderRefresh(true);
+    } catch (err) {
+      showError(`股东数据同步失败：${err.message}`);
+    }
+  }
+
+  function exportHolders() {
+    const rows = (state.holders && state.holders.rows) || [];
+    if (!rows.length) { toast('暂无可导出的股东数据'); return; }
+    csvDownload(`harbor_holders_${new Date().toISOString().slice(0, 10)}.csv`, [
+      { label: '代码', key: 'code' }, { label: '名称', key: 'name' }, { label: '行业', key: 'sector' },
+      { label: '市值(HKD)', key: 'market_cap' }, { label: '前五大(%)', key: 'top5_pct' },
+      { label: '外资/战略(%)', key: 'foreign_pct' }, { label: '中资(%)', key: 'china_pct' },
+      { label: '创始人/管理层(%)', key: 'founder_pct' }, { label: '12月净变动(股)', key: 'net_shares' },
+      { label: '12月净买入(HKD)', key: 'net_value' }, { label: '12月净变动/股本(%)', key: 'net_pct' },
+      { label: '最近披露日', key: 'last_date' }, { label: '最近方向', key: 'last_direction' },
+      { label: '信号', key: 'tags' },
+    ], rows.map(r => ({ ...r, tags: (r.tags || []).join(' / ') })));
+  }
+
   /* ---------------- search ---------------- */
   function bindStockSearch() {
     const input = $('#stockSearch');
@@ -2104,6 +2346,8 @@
       <p>基于近 20 日回购金额/天数、现价相对回购均价、股息率、52 周位置与 PB，生成 7 类信号；信号是筛选起点，不是买卖指令。</p>
       <h3>股东结构与权益披露</h3>
       <p>个股页的股东数据来自 HKEX 权益披露（DION）的 5%+ 大股东及董事披露，包含持股比例、最后披露日与近三年增减持记录。增减持方向由同一股东前后持仓变化推断；股东类型（外资机构、中资机构、创始人/管理层、主权基金、外资战略等）按名称规则推断，不是官方分类，也不等同于基金季报的全部持仓。</p>
+      <h3>股东选股</h3>
+      <p>股东选股基于已缓存的 5%+ 权益披露聚合：前五大集中度、外资/中资/创始人持股、近 12 个月增减持金额与方向，并支持按预设、市值、集中度与行业筛选。首次使用可点击「补齐核心池」并发同步核心标的（后台进行，可离开页面）；数据覆盖越完整，结果越可靠。该模块仅覆盖 5%+ 及董事披露，不含全部机构持仓。</p>
       <h3>宏观与流动性</h3>
       <p>总结余、HIBOR、基准利率与兑换保证来自 HKMA/HKAB；美债 2Y/10Y/30Y、实际利率、SOFR、VIX 与 USD/HKD 来自 FRED，用于观察港元流动性与利率环境。</p>
       <h3>主题与自选</h3>
@@ -2272,6 +2516,12 @@
         state.stockRange = Number(r.dataset.n);
         renderStockChart(state.stock, state.stockRange);
       }
+      const mr = e.target.closest('#macroRange button');
+      if (mr && state.macro) {
+        state.macroRange = mr.dataset.r;
+        $$('#macroRange button').forEach(x => x.classList.toggle('on', x === mr));
+        renderMacroLiquidity(state.macro);
+      }
       const quick = e.target.closest('#quickChips button');
       if (quick) { state.stock = null; goto('stock', quick.dataset.code); }
       const go = e.target.closest('[data-goto]');
@@ -2281,6 +2531,8 @@
       const holderRefresh = e.target.closest('[data-holder-refresh]');
       if (holderRefresh && state.stockCode) { state.shareholders = null; loadShareholders(state.stockCode, true); }
       if (!e.target.closest('.stock-search')) $('#stockSuggest').hidden = true;
+      const holderRow = e.target.closest('#holderTable tr[data-code]');
+      if (holderRow) { state.stock = null; goto('stock', holderRow.dataset.code); }
     });
     $('#stockContent').addEventListener('click', e => {
       const row = e.target.closest('tr[data-code]');
@@ -2288,6 +2540,18 @@
     });
     $('#presets').addEventListener('click', () => {});
     $('#fApply').addEventListener('click', () => loadScreener(state.screenerPreset));
+    $('#holderApply').addEventListener('click', () => loadHolders());
+    $('#holderReset').addEventListener('click', () => {
+      ['#holderTop5', '#holderSearch'].forEach(id => { if ($(id)) $(id).value = ''; });
+      if ($('#holderMcap')) $('#holderMcap').value = 30;
+      if ($('#holderNet')) $('#holderNet').value = '';
+      if ($('#holderSort')) $('#holderSort').value = 'net';
+      if ($('#holderSector')) $('#holderSector').value = '';
+      loadHolders('all');
+    });
+    $('#holderRefresh').addEventListener('click', startHolderRefresh);
+    $('#exportHolders').addEventListener('click', exportHolders);
+    $('#holderSearch').addEventListener('keydown', e => { if (e.key === 'Enter') loadHolders(); });
     $('#fReset').addEventListener('click', () => {
       ['#fMcap', '#fPe', '#fPb', '#fDiv', '#fDays', '#fYield', '#fRoe', '#fPos'].forEach(id => { if ($(id)) $(id).value = ''; });
       $('#fMcap').value = 30;
