@@ -161,7 +161,7 @@ def api_buybacks():
     try:
         period = int(request.args.get("period", 20))
         sort = request.args.get("sort", "amount")
-        limit = min(int(request.args.get("limit", 100)), 500)
+        limit = min(int(request.args.get("limit", 100)), 3000)
         q = request.args.get("q")
         sector = request.args.get("sector")
         min_mcap = float(request.args.get("min_mcap", 0) or 0)
@@ -326,7 +326,7 @@ def api_shortsell():
             ensure_short(start=SHORT_START)
         period = int(request.args.get("period", 4))
         sort = request.args.get("sort", "ratio")
-        limit = min(int(request.args.get("limit", 100)), 500)
+        limit = min(int(request.args.get("limit", 100)), 3000)
         q = request.args.get("q")
         sector = request.args.get("sector")
         min_mcap = float(request.args.get("min_mcap", 0) or 0)

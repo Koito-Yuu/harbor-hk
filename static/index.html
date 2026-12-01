@@ -14,9 +14,9 @@
 <meta name="description" content="港股市场、回购、估值与南向资金的一体化投研面板">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23070b14'/><path d='M20 68 38 44 52 58 80 26' stroke='%234ade80' stroke-width='9' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/css/app.css?v=5.1">
-<link rel="stylesheet" href="/static/css/theme.css?v=5.1">
-<link rel="stylesheet" href="/static/css/redesign.css?v=5.1">
+<link rel="stylesheet" href="/static/css/app.css?v=5.4">
+<link rel="stylesheet" href="/static/css/theme.css?v=5.4">
+<link rel="stylesheet" href="/static/css/redesign.css?v=5.4">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute">
@@ -467,8 +467,18 @@
           <label class="field"><span>ROE 下限（%）</span><input id="fRoe" type="number" placeholder="不限"></label>
           <label class="field"><span>52周位置 ≤（%）</span><input id="fPos" type="number" placeholder="100"></label>
           <label class="field"><span>行业</span><select id="fSector"><option value="">全部</option></select></label>
-          <label class="check wide"><input type="checkbox" id="fBelowVwap"><span>仅看现价低于回购均价</span></label>
-          <label class="check"><input type="checkbox" id="fWatchOnly"><span>仅看我的自选</span></label>
+          <div class="filter-toggle-row">
+            <button type="button" class="filter-toggle" id="fBelowVwap" aria-pressed="false">
+              <span class="ft-mark"><svg><use href="#i-buyback"/></svg></span>
+              <span class="ft-copy"><b>现价低于回购均价</b><small>寻找公司回购成本之上的安全边际</small></span>
+              <span class="ft-switch"><i></i></span>
+            </button>
+            <button type="button" class="filter-toggle" id="fWatchOnly" aria-pressed="false">
+              <span class="ft-mark"><svg><use href="#i-star"/></svg></span>
+              <span class="ft-copy"><b>仅看我的自选</b><small>在已收藏标的中运行筛选</small></span>
+              <span class="ft-switch"><i></i></span>
+            </button>
+          </div>
           <button class="primary-btn" id="fApply">运行筛选</button>
           <button class="ghost-btn" id="fReset">重置</button>
         </div>
@@ -571,6 +581,6 @@
 <div class="toast" id="toast"></div>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/js/app.js?v=5.1"></script>
+<script src="/static/js/app.js?v=5.4"></script>
 </body>
 </html>

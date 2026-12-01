@@ -227,25 +227,34 @@ def macro_dashboard() -> dict:
     ]
 
     narrative = []
+    liq_text = ""
+    if liquidity.get("score") is not None:
+        tight = [f["label"] for f in liquidity["factors"] if f["score"] is not None and f["score"] < 40]
+        liq_text = (f"流动性温度 {liquidity['score']:.0f}/100（{liquidity['state']}）"
+                    + (f"，主要拖累：{'、'.join(tight[:3])}。" if tight else "，各分项未见明显收紧。"))
     if agg is not None:
-        narrative.append(f"香港银行体系总结余 {agg/100:,.0f} 亿港元（近四年 {agg_pct:.0f}% 分位），1M HIBOR {hibor_1m:.2f}%，3M {hibor_3m:.2f}%。")
+        narrative.append(
+            f"香港银行体系总结余 {agg/100:,.0f} 亿港元（近四年 {agg_pct:.0f}% 分位）。"
+            + (f" {liq_text}" if liq_text else "")
+        )
     if spread is not None:
         narrative.append(f"HIBOR 1M 相对 SOFR {spread*100:+.0f}bp，港元短端资金成本{'低于' if spread < 0 else '高于'}美元，套息与流动性条件{'偏松' if spread < 0 else '偏紧'}。")
     if us10 is not None:
         narrative.append(f"美债 10Y {us10:.2f}%、2s10s {curve:+.2f}pp、实际利率 {tips:.2f}%；长端利率仍处高位，成长股估值对利率敏感。")
-    if usdhkd is not None:
-        narrative.append(f"USD/HKD {usdhkd:.4f}，距弱方兑换保证 7.85 约 {abs(7.85-usdhkd)*100:.1f} pips；关注金管局流动性操作与南向资金。")
-    if erp is not None:
-        narrative.append(f"港股盈利收益率中位数 {earnings_yield:.1f}%，相对美债 10Y 的风险溢价 {erp:+.1f}pp；估值提供缓冲，但需资金面配合。")
-    if liquidity.get("score") is not None:
-        tight = [f["label"] for f in liquidity["factors"] if f["score"] is not None and f["score"] < 40]
-        narrative.append(
-            f"流动性温度 {liquidity['score']:.0f}/100（{liquidity['state']}）"
-            + (f"，主要拖累：{'、'.join(tight[:3])}。" if tight else "，各分项未见明显收紧。")
-        )
-    if hsi_erp is not None:
-        narrative.append(f"恒指盈利收益率相对美债10Y 的溢价 {hsi_erp:+.2f}pp（近3年 {hsi_erp_pct or 0:.0f}% 分位），"
-                         f"恒指 PE {hsi_pe:.2f} 倍（{hsi_pe_pct or 0:.0f}% 分位）。")
+    if usdhkd is not None or south20 is not None:
+        bits = []
+        if usdhkd is not None:
+            bits.append(f"USD/HKD {usdhkd:.4f}，距弱方兑换保证 7.85 约 {abs(7.85-usdhkd)*100:.1f} pips")
+        if south20 is not None:
+            bits.append(f"南向 20 日净流入 {south20:+.0f} 亿港元")
+        narrative.append("；".join(bits) + "。关注金管局流动性操作与南向资金。")
+    if erp is not None or hsi_erp is not None:
+        bits = []
+        if erp is not None:
+            bits.append(f"全市场盈利收益率中位数 {earnings_yield:.1f}%，较美债 10Y 溢价 {erp:+.1f}pp")
+        if hsi_erp is not None:
+            bits.append(f"恒指 PE {hsi_pe:.2f} 倍（近10年 {hsi_pe_pct or 0:.0f}% 分位）、ERP {hsi_erp:+.2f}pp（近3年 {hsi_erp_pct or 0:.0f}% 分位）")
+        narrative.append("；".join(bits) + "。估值提供缓冲，但需资金面配合。")
 
     return {
         "as_of": _snap("HIBOR_1M")["date"] if _snap("HIBOR_1M") else None,

@@ -69,6 +69,21 @@
     screenerPageSize: 20,
     screenerSort: 'yield',
     screenerSortDir: 'desc',
+    bbPage: 1,
+    bbPageSize: 20,
+    bbSort: 'amount',
+    bbSortDir: 'desc',
+    bbRows: null,
+    shortPage: 1,
+    shortPageSize: 20,
+    shortSort: 'ratio',
+    shortSortDir: 'desc',
+    shortRows: null,
+    holderPage: 1,
+    holderPageSize: 20,
+    holderSort: 'net',
+    holderSortDir: 'desc',
+    holderRows: null,
     syncTimer: null,
     syncRunning: false,
     searchTimer: null,
@@ -147,6 +162,116 @@
       const rank = r.cells[0] && r.cells[0].querySelector('.rank-no');
       if (rank) rank.textContent = i + 1;
     });
+  }
+
+  const TABLE_PAGING = {
+    bbTable: {
+      rowsKey: 'bbRows', pageKey: 'bbPage', sizeKey: 'bbPageSize', sortKey: 'bbSort', dirKey: 'bbSortDir',
+      defaultSort: 'amount', defaultDir: 'desc',
+      keys: {
+        amount: { get: r => r.amount, dir: 'desc' },
+        days: { get: r => r.days, dir: 'desc' },
+        vwap: { get: r => r.vwap, dir: 'desc' },
+        price: { get: r => r.price, dir: 'desc' },
+        premium: { get: r => r.premium, dir: 'asc' },
+        turnover: { get: r => r.turnover_pct, dir: 'desc' },
+        yield: { get: r => r.yield_pct, dir: 'desc' },
+        mcap: { get: r => r.market_cap, dir: 'desc' },
+      },
+      render: () => renderBuybackTable(state.bbRows),
+    },
+    shortTable: {
+      rowsKey: 'shortRows', pageKey: 'shortPage', sizeKey: 'shortPageSize', sortKey: 'shortSort', dirKey: 'shortSortDir',
+      defaultSort: 'ratio', defaultDir: 'desc',
+      keys: {
+        value: { get: r => r.short_value, dir: 'desc' },
+        ratio: { get: r => r.short_pct, dir: 'desc' },
+        chg: { get: r => r.chg_ratio, dir: 'desc' },
+        buyback: { get: r => r.buyback_amount, dir: 'desc' },
+        price: { get: r => r.price, dir: 'desc' },
+        change: { get: r => r.change_pct, dir: 'desc' },
+        mcap: { get: r => r.market_cap, dir: 'desc' },
+      },
+      render: () => renderShortTable(state.shortRows),
+    },
+    holderTable: {
+      rowsKey: 'holderRows', pageKey: 'holderPage', sizeKey: 'holderPageSize', sortKey: 'holderSort', dirKey: 'holderSortDir',
+      defaultSort: 'net', defaultDir: 'desc',
+      keys: {
+        mcap: { get: r => r.market_cap, dir: 'desc' },
+        top5: { get: r => r.top5_pct, dir: 'desc' },
+        foreign: { get: r => r.foreign_pct, dir: 'desc' },
+        china: { get: r => r.china_pct, dir: 'desc' },
+        founder: { get: r => r.founder_pct, dir: 'desc' },
+        net: { get: r => r.net_value, dir: 'desc' },
+        last: { get: r => r.last_date, dir: 'desc' },
+      },
+      render: () => renderHolderTable(state.holderRows),
+    },
+  };
+
+  function sortTh(sortKey, key, label, cls = '') {
+    const dirKey = sortKey.replace(/Sort$/, 'SortDir');
+    const active = state[sortKey] === key;
+    return `<th class="${cls ? cls + ' ' : ''}sortable${active ? ' sorted' : ''}"${active ? ` data-dir="${state[dirKey]}"` : ''} data-key="${key}">${label}</th>`;
+  }
+
+  function tableSortedPaged(host) {
+    const cfg = TABLE_PAGING[host];
+    const rows = state[cfg.rowsKey] || [];
+    const def = cfg.keys[state[cfg.sortKey]] || cfg.keys[cfg.defaultSort];
+    const dir = state[cfg.dirKey] === 'asc' ? 1 : -1;
+    const sorted = rows.slice().sort((a, b) => {
+      const va = def.get(a), vb = def.get(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      if (va === vb) return 0;
+      if (typeof va === 'string' || typeof vb === 'string') {
+        return String(va).localeCompare(String(vb), 'zh') * dir;
+      }
+      return va > vb ? dir : -dir;
+    });
+    const size = state[cfg.sizeKey];
+    const pages = Math.max(1, Math.ceil(sorted.length / size));
+    state[cfg.pageKey] = Math.max(1, Math.min(state[cfg.pageKey] || 1, pages));
+    const page = state[cfg.pageKey];
+    const start = (page - 1) * size;
+    return {
+      rows: sorted.slice(start, start + size),
+      total: sorted.length,
+      pages, page, start, size,
+    };
+  }
+
+  function tablePageButtons(host, cur, total) {
+    if (total <= 1) return '';
+    const nums = new Set([1, total, cur - 1, cur, cur + 1]);
+    if (cur <= 3) [2, 3, 4].forEach(n => nums.add(n));
+    if (cur >= total - 2) [total - 1, total - 2, total - 3].forEach(n => nums.add(n));
+    const list = [...nums].filter(n => n >= 1 && n <= total).sort((a, b) => a - b);
+    let out = '';
+    list.forEach((n, i) => {
+      if (i && n - list[i - 1] > 1) out += '<span class="pager-gap">…</span>';
+      out += `<button class="pager-btn ${n === cur ? 'on' : ''}" data-table-page="${host}" data-page="${n}">${n}</button>`;
+    });
+    return out;
+  }
+
+  function tablePager(host, info) {
+    return `<div class="screener-pager table-pager">
+      <div class="pager-info">共 <b>${info.total}</b> 只 · 第 <b>${info.page}</b> / ${info.pages} 页 · 显示 ${info.total ? info.start + 1 : 0}–${Math.min(info.start + info.size, info.total)}</div>
+      <div class="pager-controls">
+        <button class="mini-btn" data-table-page="${host}" data-page="${info.page - 1}" ${info.page <= 1 ? 'disabled' : ''}>上一页</button>
+        <span class="pager-nums">${tablePageButtons(host, info.page, info.pages)}</span>
+        <button class="mini-btn" data-table-page="${host}" data-page="${info.page + 1}" ${info.page >= info.pages ? 'disabled' : ''}>下一页</button>
+      </div>
+      <label class="pager-size">每页
+        <select data-table-size="${host}">
+          ${[20, 30, 50].map(n => `<option value="${n}" ${n === info.size ? 'selected' : ''}>${n}</option>`).join('')}
+        </select>
+      </label>
+    </div>`;
   }
   function toast(msg, ms = 2600) {
     const el = $('#toast');
@@ -1330,12 +1455,12 @@
     setTimeout(resizeCharts, 60);
   }
 
-  function renderIndexPe(d, hsi) {
+  function renderIndexPe(d, hsi, hscei) {
     const c = chart('chartIndexPe');
     if (!c) return;
     const months = state.valuationRange === '5y' ? 60 : state.valuationRange === '10y' ? 120 : null;
-    const points = (hsi.points || []).filter(p => p.pe != null && Number.isFinite(p.pe));
-    const hsiPts = months ? points.slice(-months) : points;
+    const hsiPts = months ? (hsi.points || []).slice(-months) : (hsi.points || []);
+    const hsceiPts = months ? (hscei.points || []).slice(-months) : (hscei.points || []);
     if (!hsiPts.length) {
       c.clear();
       $('#valuationPeFoot').innerHTML = '<span>指数 PE 历史暂不可用</span>';
@@ -1343,81 +1468,67 @@
     }
     const dates = hsiPts.map(p => p.date);
     const vals = hsiPts.map(p => +p.pe.toFixed(2));
-    const peVals = [...vals].sort((a, b) => a - b);
-    const q = q => {
-      if (!peVals.length) return null;
-      const pos = (peVals.length - 1) * q;
-      const lo = Math.floor(pos), hi = Math.min(lo + 1, peVals.length - 1);
-      return peVals[lo] + (peVals[hi] - peVals[lo]) * (pos - lo);
+    const peVals = hsiPts.map(p => p.pe);
+    const band = {
+      p20: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .2))],
+      p50: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .5))],
+      p80: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .8))],
     };
-    const band = { p20: q(.2), p50: q(.5), p80: q(.8) };
-    const last = vals[vals.length - 1];
-    const lastPoint = hsiPts[hsiPts.length - 1];
+    const hcMap = Object.fromEntries(hsceiPts.map(p => [p.date, p.pe]));
+    const hcVals = dates.map(x => hcMap[x] != null ? +hcMap[x].toFixed(2) : null);
     const labelFmt = state.valuationRange === 'all' ? v => String(v).slice(0, 4) : v => String(v).slice(2);
     c.setOption({
-      animationDuration: 700,
-      grid: { left: 10, right: 26, top: 30, bottom: 8, containLabel: true },
+      animationDuration: 650,
+      grid: { left: 8, right: 48, top: 40, bottom: 6, containLabel: true },
+      legend: { top: 2, left: 'center', itemGap: 16, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 11 } },
       tooltip: tip({
-        axisPointer: { type: 'line', lineStyle: { color: rgba(C.cyan, .35), width: 1 } },
         formatter: ps => {
           if (!ps.length) return '';
           const i = ps[0].dataIndex;
-          const p = hsiPts[i] || {};
-          const ey = vals[i] ? 100 / vals[i] : null;
-          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:4px">${dates[i]}</div>
-            <div>恒指 PE <b style="font-family:${MONO};color:${C.cyan}">${num(vals[i], 2)}</b></div>
-            <div>盈利收益率 <b style="font-family:${MONO};color:${C.text}">${num(ey, 2)}%</b></div>
-            ${p.close ? `<div>指数点位 <b style="font-family:${MONO};color:${C.muted}">${num(p.close, 0)}</b></div>` : ''}`;
+          let s = `<div style="font-size:11px;color:${C.muted};margin-bottom:4px">${dates[i]}</div>`;
+          s += `<div>恒指 PE <b style="font-family:${MONO};color:${C.accent}">${num(vals[i], 2)}</b></div>`;
+          if (hcVals[i] != null) s += `<div>国企 PE <b style="font-family:${MONO};color:${C.cyan}">${num(hcVals[i], 2)}</b></div>`;
+          return s;
         },
       }),
       xAxis: Object.assign(axisX(dates), {
         axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, hideOverlap: true, formatter: labelFmt },
-        axisPointer: { show: true, label: { backgroundColor: C.tooltipBorder, color: C.tooltipText, fontSize: 10 } },
       }),
-      yAxis: axisY({
-        splitNumber: 4,
-        axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, formatter: v => num(v, 0) },
-      }),
-      series: [{
-        name: '恒指 PE', type: 'line', data: vals, showSymbol: false, smooth: .35,
-        lineStyle: { color: C.cyan, width: 2.1, shadowColor: rgba(C.cyan, .28), shadowBlur: 10 },
-        itemStyle: { color: C.cyan },
-        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: rgba(C.cyan, .2) }, { offset: .65, color: rgba(C.cyan, .04) }, { offset: 1, color: rgba(C.cyan, 0) },
-        ]) },
-        markArea: {
-          silent: true,
-          itemStyle: { color: rgba(C.cyan, .055) },
-          label: {
-            show: true, position: 'insideTop', color: C.dim, fontSize: 9.5, fontFamily: MONO,
-            formatter: `合理区间 ${num(band.p20, 1)}–${num(band.p80, 1)}x`,
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      series: [
+        {
+          name: '恒指 PE', type: 'line', data: vals, showSymbol: false, smooth: true,
+          lineStyle: { color: C.accent, width: 1.8 },
+          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: rgba(C.accent, .16) }, { offset: 1, color: rgba(C.accent, 0) },
+          ]) },
+          markLine: {
+            silent: true, symbol: 'none',
+            label: { color: C.dim, fontSize: 9.5, formatter: p => `${p.name} ${num(p.value, 1)}` },
+            lineStyle: { type: 'dashed', width: 1, opacity: .55 },
+            data: [
+              { yAxis: band.p20, name: 'P20', lineStyle: { color: C.down } },
+              { yAxis: band.p50, name: '中位', lineStyle: { color: C.gold } },
+              { yAxis: band.p80, name: 'P80', lineStyle: { color: C.up } },
+            ],
           },
-          data: [[{ yAxis: band.p20 }, { yAxis: band.p80 }]],
-        },
-        markLine: {
-          silent: true, symbol: 'none',
-          label: { position: 'insideEndTop', color: C.dim, fontSize: 9.5, formatter: `中位 ${num(band.p50, 1)}x` },
-          lineStyle: { color: rgba(C.muted, .5), type: 'dashed', width: 1 },
-          data: [{ yAxis: band.p50 }],
-        },
-        markPoint: {
-          symbol: 'circle', symbolSize: 8,
-          itemStyle: { color: C.cyan, borderColor: C.panel, borderWidth: 2 },
-          label: {
-            show: true, position: 'top', distance: 8,
-            color: C.text, fontSize: 10, fontFamily: MONO, fontWeight: 500,
-            formatter: `当前 ${num(last, 1)}x`,
+          markPoint: {
+            symbol: 'circle', symbolSize: 7, label: { show: false },
+            itemStyle: { color: C.accent, borderColor: C.panel, borderWidth: 2 },
+            data: [{ coord: [dates[dates.length - 1], vals[vals.length - 1]] }],
           },
-          data: [{ coord: [dates[dates.length - 1], last] }],
         },
-      }],
+        {
+          name: '国企 PE', type: 'line', data: hcVals, showSymbol: false, smooth: true,
+          lineStyle: { color: C.cyan, width: 1.4 },
+        },
+      ],
     }, true);
     $('#valuationPeFoot').innerHTML = `
-      <span>最新 <b>${num(last, 2)} 倍</b></span>
+      <span>最新 <b>${num(hsi.pe, 2)} 倍</b></span>
+      <span>区间 P20 / 中位 / P80 <b>${num(band.p20, 1)} / ${num(band.p50, 1)} / ${num(band.p80, 1)}</b></span>
       <span>历史分位 <b>${num(hsi.pe_pct_10y, 0)}%</b>（近10年）</span>
-      <span>合理区间 <b>${num(band.p20, 1)}–${num(band.p80, 1)}x</b></span>
-      <span>中位 <b>${num(band.p50, 1)}x</b></span>
-      <span>样本 <b>${hsiPts.length} 个月</b>${lastPoint?.date ? ` · 至 ${lastPoint.date}` : ''}</span>`;
+      <span>样本 <b>${hsiPts.length} 个月</b></span>`;
   }
 
   function renderValuationTable(hsi, hscei, tech) {
@@ -1739,11 +1850,12 @@
 
   /* ---------------- buyback view ---------------- */
   async function loadBuyback() {
+    state.bbPage = 1;
     try {
       const params = new URLSearchParams({
         period: String(state.bbPeriod),
         sort: state.bbSort,
-        limit: '300',
+        limit: '3000',
         min_mcap: $('#bbMinMcap') ? ($('#bbMinMcap').value || '0') : '30',
       });
       const sector = $('#bbSector') ? $('#bbSector').value : '';
@@ -1762,6 +1874,7 @@
   function renderBuyback(d) {
     const m = d.market;
     const rows = d.table.rows;
+    state.bbRows = rows;
     $('#bbMeta').textContent = d.table.start === d.table.end
       ? `最新交易日 ${d.table.end || '—'} · ${d.table.total} 只`
       : `${d.table.start || '—'} ~ ${d.table.end || '—'} · ${d.table.total} 只`;
@@ -1892,19 +2005,24 @@
   }
 
   function renderBuybackTable(rows) {
-    if (!rows || !rows.length) {
+    const info = tableSortedPaged('bbTable');
+    if (!info.total) {
       $('#bbTable').innerHTML = '<div class="empty"><b>没有符合条件的回购标的</b><span>尝试放宽市值或行业条件</span></div>';
       return;
     }
     const ratioHead = state.bbPeriod === 1 ? '占当日成交' : '区间回购/成交';
+    const head = [
+      '<th class="l">#</th>', '<th class="l">股票</th>', '<th class="l">行业</th>',
+      sortTh('bbSort', 'amount', '回购金额'), sortTh('bbSort', 'days', '天数'),
+      sortTh('bbSort', 'vwap', '回购均价'), sortTh('bbSort', 'price', '现价'),
+      sortTh('bbSort', 'premium', '现价/均价'),
+      sortTh('bbSort', 'turnover', ratioHead).replace('<th', '<th title="日K成交量 × 收盘价近似成交额"'),
+      sortTh('bbSort', 'yield', '回购占市值'), sortTh('bbSort', 'mcap', '市值'),
+    ].join('');
     $('#bbTable').innerHTML = `<table class="data-table">
-      <thead><tr>
-        <th class="l">#</th><th class="l sortable">股票</th><th class="l sortable">行业</th>
-        <th class="sortable">回购金额</th><th class="sortable">天数</th><th class="sortable">回购均价</th><th class="sortable">现价</th><th class="sortable">现价/均价</th>
-        <th class="sortable" title="日K成交量 × 收盘价近似成交额">${ratioHead}</th><th class="sortable">回购占市值</th><th class="sortable">市值</th>
-      </tr></thead>
-      <tbody>${rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
-        <td class="l"><span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span></td>
+      <thead><tr>${head}</tr></thead>
+      <tbody>${info.rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
+        <td class="l"><span class="rank-no ${info.start + i < 3 ? 'top' : ''}">${info.start + i + 1}</span></td>
         <td class="l"><div class="name">${esc(r.name)}</div><div class="code">${esc(r.code)}.HK</div></td>
         <td class="l soft">${esc(r.sector)}</td>
         <td data-v="${r.amount}" class="em">${num(r.amount / 1e8, 2)}亿</td>
@@ -1915,17 +2033,19 @@
         <td data-v="${r.turnover_pct}">${r.turnover_pct == null ? '<span class="soft">—</span>' : num(r.turnover_pct, 1) + '%'}</td>
         <td data-v="${r.yield_pct}">${r.yield_pct == null ? '<span class="soft">—</span>' : num(r.yield_pct, 2) + '%'}</td>
         <td data-v="${r.market_cap}">${mcap(r.market_cap)}</td>
-      </tr>`).join('')}</tbody></table>`;
+      </tr>`).join('')}</tbody></table>
+      ${tablePager('bbTable', info)}`;
     $$('#bbTable tr[data-code]').forEach(tr => tr.addEventListener('click', () => goto('stock', tr.dataset.code)));
   }
 
   /* ---------------- short selling view ---------------- */
   async function loadShort() {
+    state.shortPage = 1;
     try {
       const params = new URLSearchParams({
         period: String(state.shortPeriod),
         sort: state.shortSort,
-        limit: '300',
+        limit: '3000',
         min_mcap: $('#shortMinMcap') ? ($('#shortMinMcap').value || '0') : '30',
         min_ratio: $('#shortMinRatio') ? ($('#shortMinRatio').value || '0') : '0',
       });
@@ -1945,6 +2065,7 @@
   function renderShort(d) {
     const m = d.market || {};
     const rows = d.table.rows;
+    state.shortRows = rows;
     $('#shortMeta').textContent = d.table.start === d.table.end
       ? `最新披露 ${d.table.end || '—'} · ${d.table.total} 只`
       : `${d.table.start || '—'} ~ ${d.table.end || '—'} · ${d.table.total} 只`;
@@ -2046,20 +2167,25 @@
   }
 
   function renderShortTable(rows) {
-    if (!rows || !rows.length) {
+    const info = tableSortedPaged('shortTable');
+    if (!info.total) {
       $('#shortTable').innerHTML = '<div class="empty"><b>没有符合条件的卖空标的</b><span>尝试放宽市值或淡仓占比条件</span></div>';
       return;
     }
     const wk = state.shortPeriod > 0 ? state.shortPeriod : '年';
     const chgHead = state.shortPeriod === 1 ? '周变化' : `较${wk}周前`;
+    const head = [
+      '<th class="l">#</th>', '<th class="l">股票</th>', '<th class="l">行业</th>',
+      sortTh('shortSort', 'value', '淡仓市值', '').replace('<th', '<th title="SFC 申报淡仓市值（港元）"'),
+      sortTh('shortSort', 'ratio', '占市值比', '').replace('<th', '<th title="淡仓市值 / 总市值"'),
+      sortTh('shortSort', 'chg', chgHead),
+      sortTh('shortSort', 'buyback', '回购金额'), sortTh('shortSort', 'price', '现价'),
+      sortTh('shortSort', 'change', '涨跌'), sortTh('shortSort', 'mcap', '市值'),
+    ].join('');
     $('#shortTable').innerHTML = `<table class="data-table">
-      <thead><tr>
-        <th class="l">#</th><th class="l sortable">股票</th><th class="l sortable">行业</th>
-        <th class="sortable" title="SFC 申报淡仓市值（港元）">淡仓市值</th><th class="sortable" title="淡仓市值 / 总市值">占市值比</th><th class="sortable">${chgHead}</th>
-        <th class="sortable">回购金额</th><th class="sortable">现价</th><th class="sortable">涨跌</th><th class="sortable">市值</th>
-      </tr></thead>
-      <tbody>${rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
-        <td class="l"><span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span></td>
+      <thead><tr>${head}</tr></thead>
+      <tbody>${info.rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
+        <td class="l"><span class="rank-no ${info.start + i < 3 ? 'top' : ''}">${info.start + i + 1}</span></td>
         <td class="l"><div class="name">${esc(r.name)}${r.hedge ? ' <span class="tag gold">对冲</span>' : ''}</div><div class="code">${esc(r.code)}.HK</div></td>
         <td class="l soft">${esc(r.sector)}</td>
         <td data-v="${r.short_value}" class="up">${num(r.short_value / 1e8, 2)}亿</td>
@@ -2069,7 +2195,8 @@
         <td data-v="${r.price}">${num(r.price, 2)}</td>
         <td data-v="${r.change_pct}" class="${cls(r.change_pct)}">${pct(r.change_pct, 1)}</td>
         <td data-v="${r.market_cap}">${mcap(r.market_cap)}</td>
-      </tr>`).join('')}</tbody></table>`;
+      </tr>`).join('')}</tbody></table>
+      ${tablePager('shortTable', info)}`;
     $$('#shortTable tr[data-code]').forEach(tr => tr.addEventListener('click', () => goto('stock', tr.dataset.code)));
   }
 
@@ -2843,10 +2970,10 @@
       const v = read(sel);
       if (v !== '' && v != null) params.set(k, v);
     });
-    if ($('#fBelowVwap') && $('#fBelowVwap').checked) params.set('below_vwap', '1');
+    if ($('#fBelowVwap') && $('#fBelowVwap').classList.contains('on')) params.set('below_vwap', '1');
     try {
       const d = await api('/api/screener?' + params.toString());
-      if ($('#fWatchOnly') && $('#fWatchOnly').checked) {
+      if ($('#fWatchOnly') && $('#fWatchOnly').classList.contains('on')) {
         const codes = getWatch();
         d.rows = codes.length ? await api('/api/watchlist?codes=' + codes.join(',')) : [];
         d.count = d.rows.length;
@@ -2864,7 +2991,10 @@
     ['#fPe', '#fPb', '#fDiv', '#fDays', '#fYield', '#fRoe', '#fPos'].forEach(id => { if ($(id)) $(id).value = ''; });
     if (!keepMcap && $('#fMcap')) $('#fMcap').value = 30;
     if ($('#fSector')) $('#fSector').value = '';
-    if ($('#fBelowVwap')) $('#fBelowVwap').checked = false;
+    if ($('#fBelowVwap')) {
+      $('#fBelowVwap').classList.remove('on');
+      $('#fBelowVwap').setAttribute('aria-pressed', 'false');
+    }
   }
 
   function renderScreener(d) {
@@ -2960,7 +3090,8 @@
   async function loadHolders(preset) {
     const p = preset || state.holderPreset || 'all';
     state.holderPreset = p;
-    const params = new URLSearchParams({ preset: p, limit: '200' });
+    state.holderPage = 1;
+    const params = new URLSearchParams({ preset: p, limit: '3000' });
     const read = id => { const el = $(id); return el ? el.value.trim() : ''; };
     const map = {
       mcap_min: '#holderMcap', top5_min: '#holderTop5', net: '#holderNet',
@@ -3039,20 +3170,30 @@
     }
 
     $('#holderMeta').textContent = `命中 ${d.count || 0} 只 · 点击行查看个股`;
-    if (!d.rows || !d.rows.length) {
+    state.holderRows = d.rows || [];
+    if (!state.holderRows.length) {
+      $('#holderTable').innerHTML = '<div class="empty"><b>暂无匹配标的</b><span>先补齐核心池股东披露，或放宽集中度与市值条件</span></div>';
+      return;
+    }
+    renderHolderTable(state.holderRows);
+  }
+
+  function renderHolderTable(rows) {
+    const info = tableSortedPaged('holderTable');
+    if (!info.total) {
       $('#holderTable').innerHTML = '<div class="empty"><b>暂无匹配标的</b><span>先补齐核心池股东披露，或放宽集中度与市值条件</span></div>';
       return;
     }
     $('#holderTable').innerHTML = `<table class="data-table holder-table">
       <thead><tr>
-        <th class="l">#</th><th class="l">标的</th><th class="sortable">市值(亿)</th>
-        <th class="sortable">前五大</th><th class="sortable">外资/战略</th><th class="sortable">中资</th><th class="sortable">创始人</th>
-        <th class="sortable">12月净变动</th><th class="l">最近披露</th><th class="l">信号</th>
+        <th class="l">#</th><th class="l">标的</th>${sortTh('holderSort', 'mcap', '市值(亿)')}
+        ${sortTh('holderSort', 'top5', '前五大')}${sortTh('holderSort', 'foreign', '外资/战略')}${sortTh('holderSort', 'china', '中资')}${sortTh('holderSort', 'founder', '创始人')}
+        ${sortTh('holderSort', 'net', '12月净变动')}${sortTh('holderSort', 'last', '最近披露')}<th class="l">信号</th>
       </tr></thead>
-      <tbody>${d.rows.map((r, i) => {
+      <tbody>${info.rows.map((r, i) => {
         const dirTone = r.last_direction === '增持' ? 'green' : r.last_direction === '减持' ? 'red' : '';
         return `<tr class="clickable" data-code="${esc(r.code)}">
-          <td class="l"><span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span></td>
+          <td class="l"><span class="rank-no ${info.start + i < 3 ? 'top' : ''}">${info.start + i + 1}</span></td>
           <td class="l"><div class="name">${esc(r.name)}</div><div class="code">${esc(r.code)}.HK · ${esc(r.sector)}</div></td>
           <td data-v="${r.market_cap}">${mcap(r.market_cap)}</td>
           <td data-v="${r.top5_pct}" class="em">${num(r.top5_pct, 1)}%</td>
@@ -3066,7 +3207,9 @@
           <td class="l"><span class="hd-date">${r.last_date ? esc(String(r.last_date).slice(5)) : '—'}</span>${['增持', '减持'].includes(r.last_direction) ? tag(r.last_direction, dirTone) : ''}</td>
           <td class="l">${(r.tags || []).map(t => tag(t, holderTone(t))).join('')}</td>
         </tr>`;
-      }).join('')}</tbody></table>`;
+      }).join('')}</tbody></table>
+      ${tablePager('holderTable', info)}`;
+    $$('#holderTable tr[data-code]').forEach(tr => tr.addEventListener('click', () => goto('stock', tr.dataset.code)));
   }
 
   function updateHolderRefreshUI(st) {
@@ -3215,11 +3358,48 @@
     $$('.nav-item').forEach(b => b.addEventListener('click', () => goto(b.dataset.view)));
     window.addEventListener('hashchange', route);
     window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(resizeCharts, 120); });
+    document.addEventListener('change', e => {
+      const sizeSel = e.target.closest('[data-table-size]');
+      if (!sizeSel) return;
+      const host = sizeSel.dataset.tableSize;
+      const cfg = TABLE_PAGING[host];
+      if (!cfg) return;
+      state[cfg.sizeKey] = Number(sizeSel.value) || 20;
+      state[cfg.pageKey] = 1;
+      cfg.render();
+    });
     document.addEventListener('click', e => {
+      const pageBtn = e.target.closest('[data-table-page]');
+      if (pageBtn) {
+        const host = pageBtn.dataset.tablePage;
+        const cfg = TABLE_PAGING[host];
+        const p = Number(pageBtn.dataset.page);
+        if (cfg && p >= 1) {
+          state[cfg.pageKey] = p;
+          cfg.render();
+          document.getElementById(host)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        return;
+      }
       const th = e.target.closest('th.sortable');
       if (!th) return;
       const table = th.closest('table');
       if (!table) return;
+      const hostId = table.parentElement && table.parentElement.id;
+      const pagingCfg = TABLE_PAGING[hostId];
+      if (pagingCfg) {
+        const key = th.dataset.key;
+        if (!key) return;
+        if (state[pagingCfg.sortKey] === key) {
+          state[pagingCfg.dirKey] = state[pagingCfg.dirKey] === 'asc' ? 'desc' : 'asc';
+        } else {
+          state[pagingCfg.sortKey] = key;
+          state[pagingCfg.dirKey] = (pagingCfg.keys[key] || {}).dir || 'desc';
+        }
+        state[pagingCfg.pageKey] = 1;
+        pagingCfg.render();
+        return;
+      }
       if (table.closest('#screenerTable') && th.dataset.key) {
         const key = th.dataset.key;
         if (state.screenerSort === key) {
@@ -3290,7 +3470,16 @@
         { label: '52周位置(%)', key: 'pos52' },
       ], rows);
     });
-    $('#fWatchOnly').addEventListener('change', () => loadScreener(state.screenerPreset));
+    const toggleFilter = (sel, reload) => {
+      const el = $(sel);
+      if (!el) return;
+      const on = !el.classList.contains('on');
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (reload) loadScreener(state.screenerPreset);
+    };
+    $('#fBelowVwap')?.addEventListener('click', () => toggleFilter('#fBelowVwap', false));
+    $('#fWatchOnly').addEventListener('click', () => toggleFilter('#fWatchOnly', true));
     $('#aboutBtn').addEventListener('click', openAbout);
     $('#aboutBtn2')?.addEventListener('click', openAbout);
     $('#closeAbout').addEventListener('click', () => { $('#aboutModal').hidden = true; });
@@ -3425,8 +3614,14 @@
       ['#fMcap', '#fPe', '#fPb', '#fDiv', '#fDays', '#fYield', '#fRoe', '#fPos'].forEach(id => { if ($(id)) $(id).value = ''; });
       $('#fMcap').value = 30;
       $('#fSector').value = '';
-      $('#fBelowVwap').checked = false;
-      if ($('#fWatchOnly')) $('#fWatchOnly').checked = false;
+      if ($('#fBelowVwap')) {
+        $('#fBelowVwap').classList.remove('on');
+        $('#fBelowVwap').setAttribute('aria-pressed', 'false');
+      }
+      if ($('#fWatchOnly')) {
+        $('#fWatchOnly').classList.remove('on');
+        $('#fWatchOnly').setAttribute('aria-pressed', 'false');
+      }
       state.screenerPreset = 'all';
       loadScreener('all');
     });
