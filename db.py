@@ -188,6 +188,18 @@ CREATE TABLE IF NOT EXISTS short_market (
 );
 CREATE INDEX IF NOT EXISTS idx_shareholder_notices_code ON shareholder_notices(code, date);
 CREATE INDEX IF NOT EXISTS idx_macro_series_date ON macro_series(date);
+CREATE TABLE IF NOT EXISTS index_valuation (
+    code TEXT NOT NULL,
+    date TEXT NOT NULL,
+    close REAL,
+    pe REAL,
+    PRIMARY KEY (code, date)
+);
+CREATE TABLE IF NOT EXISTS financial_snapshots (
+    code TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 

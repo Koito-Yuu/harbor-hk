@@ -53,6 +53,12 @@
     moverTab: 'gainers',
     stockRange: 250,
     macroRange: '3y',
+    valuation: null,
+    valuationRange: '10y',
+    financial: null,
+    financialTimer: null,
+    finPolls: 0,
+    ledgerExpanded: false,
     holders: null,
     holderPreset: 'all',
     holderFilters: {},
@@ -230,6 +236,7 @@
     else if (state.view === 'buyback' && state.buyback) renderBuyback(state.buyback);
     else if (state.view === 'short' && state.short) renderShort(state.short);
     else if (state.view === 'signals' && state.signals) renderSignals(state.signals);
+    else if (state.view === 'valuation' && state.valuation) renderValuation(state.valuation);
     else if (state.view === 'macro' && state.macro) renderMacro(state.macro);
     else if (state.view === 'stock' && state.stock) renderStock(state.stock);
     else if (state.view === 'screener' && state.screener) renderScreener(state.screener);
@@ -509,6 +516,7 @@
     buyback: ['回购雷达', 'REPURCHASE RADAR'],
     short: ['卖空透视', 'SHORT SELLING DECK'],
     signals: ['信号中心', 'SIGNAL CENTER'],
+    valuation: ['指数估值', 'INDEX VALUATION'],
     macro: ['宏观环境', 'MACRO & LIQUIDITY'],
     stock: ['个股透视', 'SINGLE STOCK DECK'],
     screener: ['机会筛选', 'MULTI-FACTOR SCREENER'],
@@ -537,6 +545,7 @@
       if (view === 'buyback') loadBuyback();
       else if (view === 'short') loadShort();
       else if (view === 'signals') loadSignals();
+      else if (view === 'valuation') loadValuation();
       else if (view === 'macro') loadMacro();
       else if (view === 'stock') loadStock(arg || state.stockCode || '00700');
       else if (view === 'screener') loadScreener(state.screenerPreset || 'all');
@@ -886,21 +895,25 @@
 
   function renderMacro(d) {
     const s = d.snapshot || {};
+    const aggYi = s.agg_balance == null ? null : s.agg_balance / 100;
+    const hsiEy = s.hsi_pe ? 100 / s.hsi_pe : null;
     $('#macroAsOf').textContent = `总结余 ${d.data_dates?.AGG_BALANCE || '—'}`;
     $('#hiborAsOf').textContent = d.hibor_curve?.date || '—';
     $('#macroKpis').innerHTML = [
+      kpi('银行体系总结余', num(aggYi, 0), '亿', `近四年 ${num(s.agg_percentile, 0)}% 分位`),
       kpi('HIBOR 1M', num(s.hibor_1m, 2), '%', `3M ${num(s.hibor_3m, 2)}% · O/N ${num(s.hibor_on, 2)}%`),
       kpi('港美利差', num(s.spread, 2), 'pp', `HIBOR − SOFR ${num(s.sofr, 2)}%`),
       kpi('美债 10Y', num(s.us10, 2), '%', `2Y ${num(s.us2, 2)}% · 30Y ${num(s.us30, 2)}%`),
-      kpi('2s10s 曲线', num(s.curve, 2), 'pp', s.curve != null && s.curve >= 0 ? '正斜率' : '倒挂'),
-      kpi('港股风险溢价', num(s.erp, 2), 'pp', `盈利收益率 ${num(s.earnings_yield, 1)}%`),
-      kpi('USD/HKD', num(s.usdhkd, 3), '', `弱方 7.85 · 强方 7.75`),
-      kpi('VIX', num(s.vix, 1), '', `实际利率 ${num(s.tips, 2)}% · SOFR ${num(s.sofr, 2)}%`),
+      kpi('恒指风险溢价', num(s.hsi_erp, 2), 'pp', `盈利收益率 ${num(hsiEy, 2)}% · ${num(s.hsi_erp_pct, 0)}% 分位`),
     ].join('');
     renderMacroLiquidity(d);
     renderYieldCurve(d);
     renderHsiUs(d);
     renderHiborCurve(d);
+    renderLiquidity(d);
+    renderSouthBuyback(d);
+    renderMacroErp(d);
+    renderThresholds(d);
     renderMacroSignals(d.signals || []);
     $('#macroNarrative').innerHTML = (d.narrative || []).map((t, i) => {
       const warn = /弱方|流出|偏紧|高位|约束/.test(t);
@@ -1087,6 +1100,494 @@
         </div>
       </div>`;
     }).join('');
+  }
+
+  function toneColor(score) {
+    if (score == null) return C.dim;
+    if (score >= 65) return C.accent;
+    if (score >= 45) return C.gold;
+    return C.up;
+  }
+
+  function renderLiquidity(d) {
+    const liq = (d.snapshot || {}).liquidity || {};
+    const score = liq.score;
+    $('#liqState').textContent = liq.state || '—';
+    const c = chart('chartLiquidityGauge');
+    if (c) {
+      c.setOption({
+        animationDuration: 700,
+        series: [{
+          type: 'gauge', startAngle: 210, endAngle: -30, min: 0, max: 100,
+          center: ['50%', '62%'], radius: '96%', pointer: { show: false },
+          progress: { show: true, width: 10, roundCap: true, itemStyle: { color: toneColor(score) } },
+          axisLine: { lineStyle: { width: 10, color: [[1, 'rgba(255,255,255,.06)']] } },
+          axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
+          title: { show: false },
+          detail: {
+            valueAnimation: true, offsetCenter: [0, '2%'],
+            formatter: v => (score == null ? '—' : `${Math.round(v)}`),
+            color: C.text, fontSize: 34, fontFamily: FONT, fontWeight: 500,
+          },
+          data: [{ value: score == null ? 0 : score }],
+        }],
+      }, true);
+    }
+    $('#macroLiquidityFactors').innerHTML = (liq.factors || []).map(f => {
+      const col = toneColor(f.score);
+      return `<div class="liq-factor">
+        <div class="lf-top"><span>${esc(f.label)}</span><b style="color:${col}">${num(f.score, 0)}</b></div>
+        <div class="lf-bar"><i style="width:${Math.max(0, Math.min(100, f.score || 0))}%;background:${col}"></i></div>
+        <small>${esc(f.detail || '')}</small>
+      </div>`;
+    }).join('');
+  }
+
+  function renderSouthBuyback(d) {
+    const south = d.series?.south || [];
+    const bb = d.series?.buyback_flow || [];
+    const dates = (bb.length ? bb : south).map(r => r.date);
+    const smap = Object.fromEntries(south.map(r => [r.date, r]));
+    const bmap = Object.fromEntries(bb.map(r => [r.date, r]));
+    const cum = dates.map(x => smap[x] ? +smap[x].cum.toFixed(1) : null);
+    const amount = dates.map(x => bmap[x] ? +bmap[x].amount.toFixed(1) : null);
+    const ma20 = dates.map(x => bmap[x] && bmap[x].ma20 != null ? +bmap[x].ma20.toFixed(1) : null);
+    const c = chart('chartSouthBuyback');
+    if (!c) return;
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 8, top: 36, bottom: 6, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 16, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
+      tooltip: tip({
+        trigger: 'axis',
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          const date = dates[i];
+          const sRow = smap[date] || {};
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${date}</div>
+            <div>南向累计净流入 <b style="font-family:${MONO};color:${C.accent}">${num(cum[i], 1)} 亿</b></div>
+            <div>当日南向 <b style="font-family:${MONO};color:${(sRow.net || 0) >= 0 ? C.up : C.down}">${num(sRow.net, 1)} 亿</b></div>
+            <div>回购金额 <b style="font-family:${MONO};color:${C.gold}">${num(amount[i], 1)} 亿</b></div>`;
+        },
+      }),
+      xAxis: axisX(dates),
+      yAxis: [
+        axisY({ name: '南向累计(亿)', nameTextStyle: { color: C.dim, fontSize: 10 }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, formatter: v => num(v, 0) } }),
+        axisY({ name: '回购(亿)', nameTextStyle: { color: C.dim, fontSize: 10 }, splitLine: { show: false }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      ],
+      series: [
+        {
+          name: '南向累计', type: 'line', data: cum, showSymbol: false, smooth: true,
+          lineStyle: { color: C.accent, width: 1.8 },
+          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: rgba(C.accent, .18) }, { offset: 1, color: rgba(C.accent, 0) },
+          ]) },
+        },
+        {
+          name: '回购金额', type: 'bar', yAxisIndex: 1, data: amount, barWidth: '46%',
+          itemStyle: { color: rgba(C.gold, .55), borderRadius: [2, 2, 0, 0] },
+        },
+        {
+          name: '回购20日均', type: 'line', yAxisIndex: 1, data: ma20, showSymbol: false, smooth: true,
+          lineStyle: { color: C.violet, width: 1, type: 'dashed' }, itemStyle: { color: C.violet },
+        },
+      ],
+    }, true);
+    const net20 = south.slice(-20).reduce((a, b) => a + (b.net || 0), 0);
+    const bb20 = bb.slice(-20).reduce((a, b) => a + (b.amount || 0), 0);
+    const latestCum = cum[cum.length - 1];
+    $('#southBuybackFoot').innerHTML = `
+      <span>南向60日累计 <b>${num(latestCum, 1)} 亿</b></span>
+      <span>南向20日 <b class="${net20 >= 0 ? 'up' : 'down'}">${net20 >= 0 ? '+' : ''}${num(net20, 1)} 亿</b></span>
+      <span>回购20日 <b>${num(bb20, 1)} 亿</b></span>
+      <span>回购/成交 <b>${num((d.snapshot || {}).ratio_bps, 1)} bp</b></span>`;
+  }
+
+  function renderMacroErp(d) {
+    const rows = (d.series?.erp || []).slice(-48);
+    const c = chart('chartMacroErp');
+    if (!c) return;
+    const dates = rows.map(r => r.date);
+    const ey = rows.map(r => +r.ey.toFixed(2));
+    const us10 = rows.map(r => +r.us10.toFixed(2));
+    const erp = rows.map(r => +r.erp.toFixed(2));
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 8, top: 36, bottom: 6, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 14, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>
+            <div>恒指盈利收益率 <b style="font-family:${MONO};color:${C.accent}">${num(ey[i], 2)}%</b></div>
+            <div>美债 10Y <b style="font-family:${MONO};color:${C.gold}">${num(us10[i], 2)}%</b></div>
+            <div>风险溢价 <b style="font-family:${MONO};color:${C.cyan}">${num(erp[i], 2)}pp</b></div>`;
+        },
+      }),
+      xAxis: axisX(dates, true),
+      yAxis: [
+        axisY({ name: '%', nameTextStyle: { color: C.dim, fontSize: 10 }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO } }),
+        axisY({ name: 'pp', nameTextStyle: { color: C.dim, fontSize: 10 }, splitLine: { show: false }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO } }),
+      ],
+      series: [
+        { name: '盈利收益率', type: 'line', data: ey, showSymbol: false, smooth: true, lineStyle: { color: C.accent, width: 1.8 } },
+        { name: '美债10Y', type: 'line', data: us10, showSymbol: false, smooth: true, lineStyle: { color: C.gold, width: 1.4 } },
+        {
+          name: '风险溢价', type: 'bar', yAxisIndex: 1, data: erp, barWidth: '46%',
+          itemStyle: { color: p => (p.value >= 0 ? rgba(C.cyan, .55) : rgba(C.up, .55)), borderRadius: [2, 2, 0, 0] },
+        },
+      ],
+    }, true);
+    const s = d.snapshot || {};
+    $('#macroErpFoot').innerHTML = `
+      <span>ERP <b>${num(s.hsi_erp, 2)}pp</b></span>
+      <span>盈利收益率 <b>${num(s.hsi_pe ? 100 / s.hsi_pe : null, 2)}%</b></span>
+      <span>样本 <b>${rows.length} 个月</b></span>
+      <span>近3年分位 <b>${num(s.hsi_erp_pct, 0)}%</b></span>`;
+  }
+
+  function thresholdText(t) {
+    if (t.unit === '% 分位') return `${num(t.value, 0)}% 分位`;
+    if (t.name === 'USD/HKD') return num(t.value, 4);
+    if (t.unit === '%') return `${num(t.value, 2)}%`;
+    if (t.unit === 'pp') return `${num(t.value, 2)}pp`;
+    return num(t.value, 1);
+  }
+
+  function renderThresholds(d) {
+    const list = (d.snapshot || {}).thresholds || [];
+    $('#macroThresholds').innerHTML = list.map(t => `
+      <div class="th-item ${t.tone}">
+        <div class="th-top"><span>${esc(t.name)}</span><b>${thresholdText(t)}</b></div>
+        <div class="th-mid"><i class="th-dot"></i><em>${esc(t.state || '')}</em><small>${esc(t.level || '')}</small></div>
+      </div>`).join('');
+  }
+
+  /* ---------------- index valuation ---------------- */
+  async function loadValuation() {
+    if (state.valuation) { renderValuation(state.valuation); return; }
+    $('#valuationKpis').innerHTML = '<div class="panel loading-panel" style="grid-column:1/-1">正在计算指数估值与盈利分位…</div>';
+    try {
+      const d = await api('/api/valuation');
+      state.valuation = d;
+      renderValuation(d);
+      clearError();
+    } catch (err) {
+      showError(`指数估值加载失败：${err.message}`);
+    }
+  }
+
+  function valuationBlock(d, code) {
+    return (d.indices || []).find(x => x.code === code) || {};
+  }
+
+  function pctTone(v) {
+    if (v == null) return 'soft';
+    return v <= 30 ? 'cheap' : v >= 70 ? 'rich' : 'mid';
+  }
+
+  function pctCell(v) {
+    if (v == null) return '<span class="pct-cell"><i style="width:0"></i></span><em class="soft">—</em>';
+    return `<span class="pct-cell ${pctTone(v)}"><i style="width:${Math.max(2, Math.min(100, v))}%"></i></span><em class="${pctTone(v)}">${num(v, 0)}%</em>`;
+  }
+
+  function renderValuation(d) {
+    const hsi = valuationBlock(d, 'HSI');
+    const hscei = valuationBlock(d, 'HSCEI');
+    const tech = valuationBlock(d, 'HSTECH');
+    const m = d.market || {};
+    $('#valuationAsOf').textContent = d.as_of ? `截至 ${d.as_of}` : '—';
+    $('#valuationKpis').innerHTML = [
+      kpi('恒指 PE(TTM)', num(hsi.pe, 2), '倍', `近10年 ${num(hsi.pe_pct_10y, 0)}% 分位`),
+      kpi('恒指盈利收益率', num(hsi.earnings_yield, 2), '%', `EPS 同比 ${pct(hsi.eps_yoy, 1)}`),
+      kpi('恒指风险溢价', num(hsi.erp, 2), 'pp', `美债10Y ${num(hsi.erp_us10, 2)}% · 近3年 ${num(hsi.erp_pct_3y, 0)}% 分位`),
+      kpi('国企指数 PE', num(hscei.pe, 2), '倍', hscei.has_pe ? `近${hscei.months || 20}个月 ${num(hscei.pe_pct_all, 0)}% 分位` : '历史样本不足'),
+      kpi('全市场 PE 中位', num(m.pe_median, 1), '倍', `PB 中位 ${num(m.pb_median, 2)} · 盈利收益率 ${num(m.earnings_yield, 2)}%`),
+    ].join('');
+    renderIndexPe(d, hsi, hscei);
+    renderValuationTable(hsi, hscei, tech);
+    renderIndexPerf(d);
+    renderIndexErp(d, hsi);
+    renderPeHist(d, m);
+    renderSectorVal(d);
+    $('#valuationNotes').innerHTML = (d.notes || []).map(n => `
+      <div class="val-note ${n.tone || 'neu'}">
+        <span class="vn-dot"></span>
+        <div><b>${esc(n.title)}</b><p>${esc(n.text)}</p></div>
+      </div>`).join('');
+    setTimeout(resizeCharts, 60);
+  }
+
+  function renderIndexPe(d, hsi, hscei) {
+    const c = chart('chartIndexPe');
+    if (!c) return;
+    const months = state.valuationRange === '5y' ? 60 : state.valuationRange === '10y' ? 120 : null;
+    const hsiPts = months ? (hsi.points || []).slice(-months) : (hsi.points || []);
+    const hsceiPts = months ? (hscei.points || []).slice(-months) : (hscei.points || []);
+    if (!hsiPts.length) {
+      c.clear();
+      $('#valuationPeFoot').innerHTML = '<span>指数 PE 历史暂不可用</span>';
+      return;
+    }
+    const dates = hsiPts.map(p => p.date);
+    const vals = hsiPts.map(p => +p.pe.toFixed(2));
+    const peVals = hsiPts.map(p => p.pe);
+    const band = {
+      p20: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .2))],
+      p50: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .5))],
+      p80: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .8))],
+    };
+    const hcMap = Object.fromEntries(hsceiPts.map(p => [p.date, p.pe]));
+    const hcVals = dates.map(x => hcMap[x] != null ? +hcMap[x].toFixed(2) : null);
+    const labelFmt = state.valuationRange === 'all' ? v => String(v).slice(0, 4) : v => String(v).slice(2);
+    c.setOption({
+      animationDuration: 650,
+      grid: { left: 8, right: 14, top: 40, bottom: 6, containLabel: true },
+      legend: { top: 2, left: 'center', itemGap: 16, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 11 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          let s = `<div style="font-size:11px;color:${C.muted};margin-bottom:4px">${dates[i]}</div>`;
+          s += `<div>恒指 PE <b style="font-family:${MONO};color:${C.accent}">${num(vals[i], 2)}</b></div>`;
+          if (hcVals[i] != null) s += `<div>国企 PE <b style="font-family:${MONO};color:${C.cyan}">${num(hcVals[i], 2)}</b></div>`;
+          return s;
+        },
+      }),
+      xAxis: Object.assign(axisX(dates), {
+        axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, hideOverlap: true, formatter: labelFmt },
+      }),
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      series: [
+        {
+          name: '恒指 PE', type: 'line', data: vals, showSymbol: false, smooth: true,
+          lineStyle: { color: C.accent, width: 1.8 },
+          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: rgba(C.accent, .16) }, { offset: 1, color: rgba(C.accent, 0) },
+          ]) },
+          markLine: {
+            silent: true, symbol: 'none',
+            label: { color: C.dim, fontSize: 9.5, formatter: p => `${p.name} ${num(p.value, 1)}` },
+            lineStyle: { type: 'dashed', width: 1, opacity: .55 },
+            data: [
+              { yAxis: band.p20, name: 'P20', lineStyle: { color: C.down } },
+              { yAxis: band.p50, name: '中位', lineStyle: { color: C.gold } },
+              { yAxis: band.p80, name: 'P80', lineStyle: { color: C.up } },
+            ],
+          },
+          markPoint: {
+            symbol: 'circle', symbolSize: 7, label: { show: false },
+            itemStyle: { color: C.accent, borderColor: C.panel, borderWidth: 2 },
+            data: [{ coord: [dates[dates.length - 1], vals[vals.length - 1]] }],
+          },
+        },
+        {
+          name: '国企 PE', type: 'line', data: hcVals, showSymbol: false, smooth: true,
+          lineStyle: { color: C.cyan, width: 1.4 },
+        },
+      ],
+    }, true);
+    $('#valuationPeFoot').innerHTML = `
+      <span>最新 <b>${num(hsi.pe, 2)} 倍</b></span>
+      <span>区间 P20 / 中位 / P80 <b>${num(band.p20, 1)} / ${num(band.p50, 1)} / ${num(band.p80, 1)}</b></span>
+      <span>历史分位 <b>${num(hsi.pe_pct_10y, 0)}%</b>（近10年）</span>
+      <span>样本 <b>${hsiPts.length} 个月</b></span>`;
+  }
+
+  function renderValuationTable(hsi, hscei, tech) {
+    const row = (name, b, isTech) => {
+      const ret = b.price || {};
+      return `<tr>
+        <td class="l"><div class="name">${esc(name)}</div><div class="code">${esc(b.code || '')}</div></td>
+        <td>${isTech ? '—' : num(b.pe, 2)}</td>
+        <td class="l">${isTech ? '<em class="soft">—</em>' : pctCell(b.pe_pct_3y)}</td>
+        <td class="l">${isTech ? '<em class="soft">—</em>' : pctCell(b.pe_pct_5y)}</td>
+        <td class="l">${isTech ? '<em class="soft">—</em>' : pctCell(b.pe_pct_10y)}</td>
+        <td class="${(b.eps_yoy || 0) >= 0 ? 'up' : 'down'}">${isTech ? '—' : pct(b.eps_yoy, 1)}</td>
+        <td>${isTech ? '—' : num(b.erp, 2) + 'pp'}</td>
+        <td class="${cls(ret.ret_1y)}">${pct(ret.ret_1y, 1)}</td>
+        <td>${num(ret.vol20, 1)}%</td>
+      </tr>`;
+    };
+    $('#valuationTable').innerHTML = `<table class="data-table valuation-table">
+      <thead><tr>
+        <th class="l">指数</th><th>PE</th><th class="l">3Y 分位</th><th class="l">5Y 分位</th><th class="l">10Y 分位</th>
+        <th>EPS 同比</th><th>ERP</th><th>1Y 涨幅</th><th>20日波动</th>
+      </tr></thead>
+      <tbody>
+        ${row('恒生指数', hsi)}
+        ${row('恒生国企', hscei)}
+        ${row('恒生科技', Object.assign({ price: tech.price, code: 'HSTECH' }, tech.price || {}), true)}
+      </tbody></table>
+      <div class="valuation-table-foot">
+        <span>恒指分位基于 1973 年以来月度 PE，国企指数仅近 ${hscei.months || 20} 个月样本。</span>
+        <span>低分位（绿）代表相对便宜，高分位（红）代表相对昂贵。</span>
+      </div>`;
+  }
+
+  function renderIndexPerf(d) {
+    const perf = d.perf || {};
+    const codes = ['HSI', 'HSCEI', 'HSTECH'];
+    const ref = perf.HSI || [];
+    if (!ref.length) return;
+    const dates = ref.map(r => r.date);
+    const series = codes.map(code => {
+      const map = Object.fromEntries((perf[code] || []).map(r => [r.date, r.value]));
+      return dates.map(x => map[x] != null ? +map[x].toFixed(1) : null);
+    });
+    const c = chart('chartIndexPerf');
+    if (!c) return;
+    const colors = [C.accent, C.cyan, C.violet];
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 10, top: 34, bottom: 6, containLabel: true },
+      legend: { top: 2, left: 'center', itemGap: 12, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>` +
+            ps.map(p => `<div>${esc(p.seriesName)} <b style="font-family:${MONO}">${num(p.value, 1)}</b></div>`).join('');
+        },
+      }),
+      xAxis: Object.assign(axisX(dates), {
+        axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, hideOverlap: true, formatter: v => String(v).slice(2, 7) },
+      }),
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      series: codes.map((code, i) => ({
+        name: ({ HSI: '恒指', HSCEI: '国企', HSTECH: '恒生科技' })[code],
+        type: 'line', data: series[i], showSymbol: false, smooth: true,
+        lineStyle: { color: colors[i], width: i === 0 ? 1.8 : 1.3 },
+        itemStyle: { color: colors[i] },
+        markLine: i === 0 ? {
+          silent: true, symbol: 'none', label: { show: false },
+          lineStyle: { color: rgba(C.muted, .4), type: 'dashed', width: 1 },
+          data: [{ yAxis: 100 }],
+        } : undefined,
+      })),
+    }, true);
+    const hsi = valuationBlock(d, 'HSI').price || {};
+    const hc = valuationBlock(d, 'HSCEI').price || {};
+    const htech = valuationBlock(d, 'HSTECH').price || {};
+    $('#indexPerfFoot').innerHTML = `
+      <span>恒指1Y <b class="${cls(hsi.ret_1y)}">${pct(hsi.ret_1y, 1)}</b></span>
+      <span>国企1Y <b class="${cls(hc.ret_1y)}">${pct(hc.ret_1y, 1)}</b></span>
+      <span>科技1Y <b class="${cls(htech.ret_1y)}">${pct(htech.ret_1y, 1)}</b></span>`;
+  }
+
+  function renderIndexErp(d, hsi) {
+    const rows = (hsi.erp_points || []).slice(-48);
+    const c = chart('chartIndexErp');
+    if (!c) return;
+    const dates = rows.map(r => r.date);
+    const ey = rows.map(r => +r.ey.toFixed(2));
+    const us10 = rows.map(r => +r.us10.toFixed(2));
+    const erp = rows.map(r => +r.erp.toFixed(2));
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 8, top: 36, bottom: 6, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 14, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>
+            <div>盈利收益率 <b style="font-family:${MONO};color:${C.accent}">${num(ey[i], 2)}%</b></div>
+            <div>美债10Y <b style="font-family:${MONO};color:${C.gold}">${num(us10[i], 2)}%</b></div>
+            <div>ERP <b style="font-family:${MONO};color:${C.cyan}">${num(erp[i], 2)}pp</b></div>`;
+        },
+      }),
+      xAxis: axisX(dates),
+      yAxis: [
+        axisY({ name: '%', nameTextStyle: { color: C.dim, fontSize: 10 }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO } }),
+        axisY({ name: 'pp', nameTextStyle: { color: C.dim, fontSize: 10 }, splitLine: { show: false }, axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO } }),
+      ],
+      series: [
+        { name: '盈利收益率', type: 'line', data: ey, showSymbol: false, smooth: true, lineStyle: { color: C.accent, width: 1.8 } },
+        { name: '美债10Y', type: 'line', data: us10, showSymbol: false, smooth: true, lineStyle: { color: C.gold, width: 1.4 } },
+        { name: 'ERP', type: 'bar', yAxisIndex: 1, data: erp, barWidth: '46%',
+          itemStyle: { color: p => (p.value >= 0 ? rgba(C.cyan, .5) : rgba(C.up, .5)), borderRadius: [2, 2, 0, 0] } },
+      ],
+    }, true);
+    $('#indexErpFoot').innerHTML = `
+      <span>ERP <b>${num(hsi.erp, 2)}pp</b></span>
+      <span>盈利收益率 <b>${num(hsi.earnings_yield, 2)}%</b></span>
+      <span>美债10Y <b>${num(hsi.erp_us10, 2)}%</b></span>
+      <span>近3年分位 <b>${num(hsi.erp_pct_3y, 0)}%</b></span>`;
+  }
+
+  function renderPeHist(d, m) {
+    const hist = m.histogram || [];
+    const c = chart('chartPeHist');
+    if (!c) return;
+    const labels = hist.map(x => x.label);
+    const counts = hist.map(x => x.count);
+    const maxIdx = counts.indexOf(Math.max(...counts));
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 12, top: 24, bottom: 6, containLabel: true },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">PE ${labels[i]} 倍</div>
+            <div>公司数 <b style="font-family:${MONO};color:${C.cyan}">${counts[i]}</b></div>`;
+        },
+      }),
+      xAxis: axisX(labels),
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      series: [{
+        type: 'bar', data: counts, barWidth: '58%',
+        itemStyle: {
+          borderRadius: [3, 3, 0, 0],
+          color: p => (p.dataIndex === maxIdx ? rgba(C.gold, .8) : rgba(C.cyan, .45)),
+        },
+      }],
+    }, true);
+    $('#peHistAsOf').textContent = m.as_of ? `截至 ${m.as_of}` : '—';
+    $('#peHistFoot').innerHTML = `
+      <span>样本 <b>${int(m.count)} 只</b></span>
+      <span>P20 / 中位 / P80 <b>${num(m.pe_p20, 1)} / ${num(m.pe_median, 1)} / ${num(m.pe_p80, 1)}</b></span>
+      <span>等权盈利收益率 <b>${num(m.earnings_yield, 2)}%</b></span>`;
+  }
+
+  function renderSectorVal(d) {
+    const rows = (d.sectors || []).slice(0, 9);
+    const c = chart('chartSectorVal');
+    if (!c) return;
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 8, right: 30, top: 8, bottom: 6, containLabel: true },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const r = rows[ps[0].dataIndex];
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${esc(r.sector)}</div>
+            <div>PE 中位 <b style="font-family:${MONO};color:${C.gold}">${num(r.pe, 1)}</b></div>
+            <div>PB 中位 <b style="font-family:${MONO}">${num(r.pb, 2)}</b></div>
+            <div>样本 <b>${r.count} 只</b></div>`;
+        },
+      }),
+      xAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10, fontFamily: MONO, formatter: v => num(v, 0) } }),
+      yAxis: {
+        type: 'category', data: rows.map(r => r.sector), inverse: true,
+        axisLine: { show: false }, axisTick: { show: false },
+        axisLabel: { color: C.muted, fontSize: 10.5, fontFamily: FONT },
+      },
+      series: [{
+        type: 'bar', data: rows.map(r => +r.pe.toFixed(1)), barWidth: '52%',
+        itemStyle: {
+          borderRadius: [0, 3, 3, 0],
+          color: p => {
+            const v = p.value;
+            return v >= 25 ? rgba(C.up, .62) : v >= 15 ? rgba(C.gold, .62) : rgba(C.accent, .55);
+          },
+        },
+        label: { show: true, position: 'right', color: C.dim, fontSize: 10, fontFamily: MONO, formatter: p => num(p.value, 1) },
+      }],
+    }, true);
   }
 
   /* ---------------- signal center ---------------- */
@@ -1556,6 +2057,9 @@
       return;
     }
     state.stockCode = code;
+    state.ledgerExpanded = false;
+    if (state.financial && state.financial.code !== code) state.financial = null;
+    clearTimeout(state.financialTimer);
     $('#stockContent').innerHTML = '<div class="panel loading-panel">正在加载个股数据…</div>';
     try {
       const d = await api('/api/stocks/' + code);
@@ -1643,8 +2147,16 @@
           </div>
 
           <div class="panel">
-            <div class="panel-head"><div><span class="eyebrow">REPURCHASE LEDGER</span><h2>回购明细</h2></div><span class="asof">${esc(d.buyback.history.currency)} · 最近 12 笔</span></div>
-            ${historyTable(d.buyback.history)}
+            <div class="panel-head"><div><span class="eyebrow">REPURCHASE LEDGER</span><h2>回购明细</h2></div><span class="asof" id="ledgerAsOf">${esc(d.buyback.history.currency)} · 最近 5 笔</span></div>
+            <div id="ledgerHost">${historyTable(d.buyback.history, state.ledgerExpanded ? 999 : 5)}</div>
+          </div>
+
+          <div class="panel fin-analysis-panel" id="financialPanel">
+            <div class="panel-head">
+              <div><span class="eyebrow">FINANCIAL TRAJECTORY</span><h2>财务分析</h2></div>
+              <span class="asof" id="finAsOf">—</span>
+            </div>
+            <div id="finBody" class="fin-body"><div class="loading-panel">正在读取定期报告与估值历史…</div></div>
           </div>
         </div>
 
@@ -1689,7 +2201,211 @@
     renderStockChart(d, state.stockRange);
     renderShortTrend(d.short);
     loadShareholders(d.code);
+    loadFinancials(d.code);
     setTimeout(resizeCharts, 60);
+  }
+
+  /* ---------------- financial history ---------------- */
+  function finPctTone(v, inverse = false) {
+    if (v == null) return 'soft';
+    const cheap = inverse ? v >= 70 : v <= 30;
+    const rich = inverse ? v <= 30 : v >= 70;
+    return cheap ? 'cheap' : rich ? 'rich' : 'mid';
+  }
+
+  async function loadFinancials(code) {
+    clearTimeout(state.financialTimer);
+    const body = $('#finBody');
+    if (!body) return;
+    if (state.financial && state.financial.code === code && state.financial.status === 'ready') {
+      renderFinancials(state.financial);
+      return;
+    }
+    if (!state.financial || state.financial.code !== code || !state.financial.rows) {
+      body.innerHTML = '<div class="loading-panel">正在读取定期报告与估值历史…</div>';
+      if (!state.financial || state.financial.code !== code) state.finPolls = 0;
+    }
+    try {
+      const d = await api(`/api/stocks/${code}/financials`);
+      if (state.stockCode !== code) return;
+      state.financial = d;
+      if (d.status === 'loading' || d.status === 'refreshing') {
+        if (d.rows && d.rows.length) renderFinancials(d);
+        else body.innerHTML = '<div class="loading-panel">首次读取定期报告，约需数秒…</div>';
+        state.finPolls += 1;
+        if (state.finPolls > 14) {
+          body.innerHTML = '<div class="empty"><b>数据源响应较慢</b><span>财务历史暂未返回，重新进入个股页可重试</span></div>';
+          return;
+        }
+        state.financialTimer = setTimeout(() => loadFinancials(code), 1800);
+        return;
+      }
+      if (d.status === 'error') {
+        body.innerHTML = `<div class="empty"><b>财务历史暂不可用</b><span>${esc(d.message || '数据源未返回有效定期报告')}</span></div>`;
+        return;
+      }
+      renderFinancials(d);
+    } catch (err) {
+      body.innerHTML = `<div class="empty"><b>财务历史加载失败</b><span>${esc(err.message)}</span></div>`;
+    }
+  }
+
+  function renderFinancials(d) {
+    const body = $('#finBody');
+    if (!body) return;
+    const l = d.latest || {};
+    const st = d.stats || {};
+    const m = d.market || {};
+    const pe = st.pe || {}, pb = st.pb || {}, roe = st.roe || {};
+    const asof = $('#finAsOf');
+    if (asof) asof.textContent = l.date ? `报告期 ${l.date} · 更新 ${String(d.updated_at || '').slice(0, 10)}` : (d.updated_at || '—');
+    const track = (v, inverse = false) => {
+      const pct = v == null ? 0 : Math.max(2, Math.min(100, v));
+      return `<div class="fin-track"><i class="${finPctTone(v, inverse)}" style="width:${pct}%"></i></div>`;
+    };
+    body.innerHTML = `
+      <div class="fin-kpis">
+        <div class="fin-kpi"><span>PE TTM</span><b>${num(l.pe, 2)}<small>倍</small></b>
+          ${track(pe.pct)}
+          <small>近${pe.count || 0}季 ${num(pe.pct, 0)}% 分位 · 中位 ${num(pe.median, 1)} · 市场 ${num(m.pe_pct, 0)}%</small></div>
+        <div class="fin-kpi"><span>PB</span><b>${num(l.pb, 2)}<small>倍</small></b>
+          ${track(pb.pct)}
+          <small>近${pb.count || 0}季 ${num(pb.pct, 0)}% 分位 · 中位 ${num(pb.median, 2)} · 市场 ${num(m.pb_pct, 0)}%</small></div>
+        <div class="fin-kpi"><span>ROE TTM</span><b>${num(l.roe, 1)}<small>%</small></b>
+          ${track(roe.pct, true)}
+          <small>近${roe.count || 0}季 ${num(roe.pct, 0)}% 分位 · 中位 ${num(roe.median, 1)}% · 市场 ${num(m.roe_pct, 0)}%</small></div>
+        <div class="fin-kpi"><span>EPS TTM</span><b>${num(l.eps, 2)}<small>元</small></b>
+          <div class="fin-track"><i class="mid" style="width:${Math.max(2, Math.min(100, 50 + (l.eps_yoy || 0) * 2))}%"></i></div>
+          <small>同比 <em class="${cls(l.eps_yoy)}">${pct(l.eps_yoy, 1)}</em> · 营收 <em class="${cls(l.revenue_yoy)}">${pct(l.revenue_yoy, 1)}</em></small></div>
+      </div>
+      <div class="fin-chart-grid">
+        <div class="fin-chart-card">
+          <div class="fin-card-head"><span>PE / PB 走势</span><em>近 ${(d.window || {}).pe_pb || '—'}</em></div>
+          <div class="chart h190" id="chartFinValuation"></div>
+        </div>
+        <div class="fin-chart-card">
+          <div class="fin-card-head"><span>ROE (TTM)</span><em>近 ${(d.window || {}).roe || '—'}</em></div>
+          <div class="chart h190" id="chartFinRoe"></div>
+        </div>
+        <div class="fin-chart-card wide">
+          <div class="fin-card-head"><span>盈利增长</span><em>EPS / 营收 TTM 同比</em></div>
+          <div class="chart h180" id="chartFinGrowth"></div>
+        </div>
+      </div>
+      <div class="fin-meta">
+        <span>口径：定期报告 TTM 滚动；PE/PB 按期末收盘价与当前股本近似</span>
+        <span>分位越低估值越便宜；ROE 分位越高盈利能力越强</span>
+      </div>`;
+    renderFinValuation(d);
+    renderFinRoe(d);
+    renderFinGrowth(d);
+    setTimeout(resizeCharts, 60);
+  }
+
+  function renderFinValuation(d) {
+    const c = chart('chartFinValuation');
+    if (!c) return;
+    const rows = (d.rows || []).filter(r => r.pe != null || r.pb != null);
+    const dates = rows.map(r => r.date);
+    const pe = rows.map(r => (r.pe == null ? null : +r.pe.toFixed(2)));
+    const pb = rows.map(r => (r.pb == null ? null : +r.pb.toFixed(2)));
+    const medianPe = (d.stats || {}).pe ? d.stats.pe.median : null;
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 4, right: 8, top: 24, bottom: 2, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 14, itemWidth: 9, itemHeight: 5, textStyle: { color: C.muted, fontSize: 10 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>
+            <div>PE <b style="font-family:${MONO};color:${C.accent}">${num(pe[i], 2)}</b></div>
+            <div>PB <b style="font-family:${MONO};color:${C.cyan}">${num(pb[i], 2)}</b></div>`;
+        },
+      }),
+      xAxis: Object.assign(axisX(dates), { axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, hideOverlap: true, formatter: v => String(v).slice(2, 7) } }),
+      yAxis: [
+        axisY({ axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, formatter: v => num(v, 0) } }),
+        axisY({ splitLine: { show: false }, axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, formatter: v => num(v, 1) } }),
+      ],
+      series: [
+        {
+          name: 'PE', type: 'line', data: pe, showSymbol: false, smooth: true,
+          lineStyle: { color: C.accent, width: 1.7 },
+          markLine: medianPe == null ? undefined : {
+            silent: true, symbol: 'none', label: { position: 'insideEndTop', color: C.dim, fontSize: 9, formatter: `中位 ${num(medianPe, 1)}` },
+            lineStyle: { color: rgba(C.accent, .4), type: 'dashed', width: 1 }, data: [{ yAxis: medianPe }],
+          },
+        },
+        { name: 'PB', type: 'line', yAxisIndex: 1, data: pb, showSymbol: false, smooth: true, lineStyle: { color: C.cyan, width: 1.3 } },
+      ],
+    }, true);
+  }
+
+  function renderFinRoe(d) {
+    const c = chart('chartFinRoe');
+    if (!c) return;
+    const rows = d.rows || [];
+    const dates = rows.map(r => r.date);
+    const roe = rows.map(r => (r.roe == null ? null : +r.roe.toFixed(2)));
+    const median = (d.stats || {}).roe ? d.stats.roe.median : null;
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 4, right: 8, top: 18, bottom: 2, containLabel: true },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>
+            <div>ROE(TTM) <b style="font-family:${MONO};color:${C.gold}">${num(roe[i], 2)}%</b></div>`;
+        },
+      }),
+      xAxis: Object.assign(axisX(dates), { axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, hideOverlap: true, formatter: v => String(v).slice(2, 7) } }),
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, formatter: v => num(v, 0) + '%' } }),
+      series: [{
+        name: 'ROE', type: 'line', data: roe, showSymbol: false, smooth: true,
+        lineStyle: { color: C.gold, width: 1.7 },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: rgba(C.gold, .2) }, { offset: 1, color: rgba(C.gold, 0) },
+        ]) },
+        markLine: median == null ? undefined : {
+          silent: true, symbol: 'none', label: { position: 'insideEndTop', color: C.dim, fontSize: 9, formatter: `中位 ${num(median, 1)}%` },
+          lineStyle: { color: rgba(C.gold, .4), type: 'dashed', width: 1 }, data: [{ yAxis: median }],
+        },
+      }],
+    }, true);
+  }
+
+  function renderFinGrowth(d) {
+    const c = chart('chartFinGrowth');
+    if (!c) return;
+    const rows = d.rows || [];
+    const dates = rows.map(r => r.date);
+    const eps = rows.map(r => (r.eps_yoy == null ? null : +r.eps_yoy.toFixed(1)));
+    const rev = rows.map(r => (r.revenue_yoy == null ? null : +r.revenue_yoy.toFixed(1)));
+    c.setOption({
+      animationDuration: 600,
+      grid: { left: 4, right: 8, top: 24, bottom: 2, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 16, itemWidth: 9, itemHeight: 5, textStyle: { color: C.muted, fontSize: 10 } },
+      tooltip: tip({
+        formatter: ps => {
+          if (!ps.length) return '';
+          const i = ps[0].dataIndex;
+          return `<div style="font-size:10px;color:${C.muted};margin-bottom:3px">${dates[i]}</div>
+            <div>EPS 同比 <b style="font-family:${MONO};color:${C.accent}">${pct(eps[i], 1)}</b></div>
+            <div>营收同比 <b style="font-family:${MONO};color:${C.cyan}">${pct(rev[i], 1)}</b></div>`;
+        },
+      }),
+      xAxis: Object.assign(axisX(dates), { axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, hideOverlap: true, formatter: v => String(v).slice(2, 7) } }),
+      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 9.5, fontFamily: MONO, formatter: v => num(v, 0) + '%' } }),
+      series: [
+        {
+          name: 'EPS 同比', type: 'bar', data: eps, barWidth: '46%',
+          itemStyle: { color: p => (p.value >= 0 ? rgba(C.accent, .55) : rgba(C.up, .55)), borderRadius: [2, 2, 0, 0] },
+        },
+        { name: '营收同比', type: 'line', data: rev, showSymbol: false, smooth: true, lineStyle: { color: C.cyan, width: 1.4 } },
+      ],
+    }, true);
   }
 
   /* ---------------- shareholders ---------------- */
@@ -1937,16 +2653,31 @@
     }, true);
   }
 
-  function historyTable(h) {
-    const rows = [...(h.rows || [])].reverse().slice(0, 12);
-    if (!rows.length) return '<div class="empty"><b>暂无回购记录</b><span>近两年未在港交所披露场内回购</span></div>';
+  function historyTable(h, limit = 5) {
+    const all = [...(h.rows || [])].reverse();
+    if (!all.length) return '<div class="empty"><b>暂无回购记录</b><span>近两年未在港交所披露场内回购</span></div>';
+    const rows = all.slice(0, limit);
+    const expanded = limit >= all.length;
     return `<table class="data-table"><thead><tr>
       <th class="l sortable">日期</th><th class="sortable">回购股数</th><th class="sortable">均价</th><th class="sortable">金额</th><th class="sortable">累计金额</th><th class="sortable">授权累计占比</th>
       </tr></thead><tbody>${rows.map(r => `<tr>
         <td class="l" data-v="${r.date}">${esc(r.date)}</td><td data-v="${r.shares}">${int(r.shares)}</td><td data-v="${r.vwap}">${num(r.vwap, 2)}</td>
         <td data-v="${r.amount}" class="em">${money(r.amount, 3)}</td><td data-v="${r.cum_amount}">${money(r.cum_amount, 2)}</td>
         <td data-v="${r.pct_issued}">${r.pct_issued == null ? '—' : num(r.pct_issued, 3) + '%'}</td>
-      </tr>`).join('')}</tbody></table>`;
+      </tr>`).join('')}</tbody></table>
+      ${all.length > 5 ? `<div class="ledger-more"><span>共 ${all.length} 笔回购记录</span>
+        <button class="mini-btn" data-ledger-toggle>${expanded ? '收起' : `展开全部 ${all.length} 笔`}</button></div>` : ''}`;
+  }
+
+  function renderLedger(h) {
+    const host = $('#ledgerHost');
+    if (!host) return;
+    host.innerHTML = historyTable(h, state.ledgerExpanded ? 999 : 5);
+    const asof = $('#ledgerAsOf');
+    if (asof) {
+      const n = (h.rows || []).length;
+      asof.textContent = `${h.currency || 'HKD'} · ${state.ledgerExpanded ? `全部 ${n} 笔` : '最近 5 笔'}`;
+    }
   }
 
   function peersTable(peers) {
@@ -2521,6 +3252,19 @@
         state.macroRange = mr.dataset.r;
         $$('#macroRange button').forEach(x => x.classList.toggle('on', x === mr));
         renderMacroLiquidity(state.macro);
+      }
+      const vr = e.target.closest('#valuationRange button');
+      if (vr && state.valuation) {
+        state.valuationRange = vr.dataset.r;
+        $$('#valuationRange button').forEach(x => x.classList.toggle('on', x === vr));
+        const hsi = valuationBlock(state.valuation, 'HSI');
+        const hscei = valuationBlock(state.valuation, 'HSCEI');
+        renderIndexPe(state.valuation, hsi, hscei);
+      }
+      const ledger = e.target.closest('[data-ledger-toggle]');
+      if (ledger && state.stock) {
+        state.ledgerExpanded = !state.ledgerExpanded;
+        renderLedger(state.stock.buyback.history);
       }
       const quick = e.target.closest('#quickChips button');
       if (quick) { state.stock = null; goto('stock', quick.dataset.code); }

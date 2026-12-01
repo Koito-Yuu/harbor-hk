@@ -181,6 +181,11 @@ SOURCES = [
         "detail": "美债 2Y/10Y/30Y、实际利率、SOFR、VIX、USD/HKD、USD/CNY",
         "url": "https://fred.stlouisfed.org/",
     },
+    {
+        "name": "legulegu · 恒指市盈率",
+        "detail": "恒生指数月度 PE(TTM) 历史序列，用于估值分位、盈利收益率与风险溢价",
+        "url": "https://legulegu.com/stockdata/market/hsi",
+    },
 ]
 
 OSS_CREDITS = [

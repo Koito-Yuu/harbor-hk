@@ -6,6 +6,7 @@ from db import query
 
 from .buyback import market_summary
 from .common import index_rows, latest_quote_date, median, percentile_rank
+from .valuation import ensure_index_valuation, erp_points, index_pe_points
 
 TENORS = [
     ("HIBOR_ON", "O/N"), ("HIBOR_1W", "1W"), ("HIBOR_2W", "2W"),
@@ -51,6 +52,103 @@ def _change(key: str, days: int = 30) -> float | None:
     return latest["value"] - prev["value"] if latest["value"] is not None and prev["value"] is not None else None
 
 
+def _clamp(v: float, lo: float = 0, hi: float = 100) -> float:
+    return max(lo, min(hi, v))
+
+
+def _lin(v: float | None, low: float, high: float, invert: bool = False) -> float | None:
+    """把区间 [low, high] 映射到 0-100；invert=True 表示数值越低分数越高。"""
+    if v is None:
+        return None
+    x = _clamp((v - low) / (high - low)) * 100
+    return 100 - x if invert else x
+
+
+def _south_series(n: int = 60) -> list[dict]:
+    rows = query("SELECT date, net FROM flows WHERE net IS NOT NULL ORDER BY date DESC LIMIT ?", (n,))[::-1]
+    cum = 0.0
+    out = []
+    for r in rows:
+        cum += r["net"] or 0
+        out.append({"date": r["date"], "net": r["net"] or 0, "cum": cum})
+    return out
+
+
+def _buyback_flow(series: list[dict], n: int = 60) -> list[dict]:
+    return [{
+        "date": r["date"],
+        "amount": (r["amount"] or 0) / 1e8,
+        "ma20": (r.get("ma20") or 0) / 1e8 if r.get("ma20") is not None else None,
+        "companies": r.get("companies") or 0,
+    } for r in series[-n:]]
+
+
+def _liquidity(agg_pct, spread, usdhkd, vix, south20) -> dict:
+    factors = [
+        {"key": "agg", "label": "银行体系总结余", "score": agg_pct,
+         "detail": f"近四年 {agg_pct:.0f}% 分位" if agg_pct is not None else "分位不可用"},
+        {"key": "spread", "label": "HIBOR 1M − SOFR", "score": _lin(spread, -1.5, 1.5, invert=True),
+         "detail": f"{spread:+.2f}pp" if spread is not None else "—"},
+        {"key": "usdhkd", "label": "USD/HKD", "score": _lin(usdhkd, 7.75, 7.85, invert=True),
+         "detail": f"{usdhkd:.4f}" if usdhkd is not None else "—"},
+        {"key": "vix", "label": "VIX", "score": _lin(vix, 12, 35, invert=True),
+         "detail": f"{vix:.1f}" if vix is not None else "—"},
+        {"key": "south", "label": "南向资金 20日", "score": _lin(south20, -250, 250),
+         "detail": f"{south20:+.0f} 亿" if south20 is not None else "—"},
+    ]
+    weights = {"agg": .25, "spread": .25, "usdhkd": .2, "vix": .15, "south": .15}
+    total = sum((f["score"] or 0) * weights[f["key"]] for f in factors if f["score"] is not None)
+    weight = sum(weights[f["key"]] for f in factors if f["score"] is not None)
+    score = round(total / weight, 1) if weight else None
+    if score is None:
+        state, tone = "数据不足", "neu"
+    elif score >= 65:
+        state, tone = "流动性宽松", "pos"
+    elif score >= 45:
+        state, tone = "流动性中性", "neu"
+    elif score >= 30:
+        state, tone = "流动性偏紧", "warn"
+    else:
+        state, tone = "流动性紧张", "neg"
+    for f in factors:
+        f["score"] = round(f["score"], 1) if f["score"] is not None else None
+    return {"score": score, "state": state, "tone": tone, "factors": factors}
+
+
+def _thresholds(agg_pct, hibor_1m, spread, us10, curve, usdhkd, vix, erp) -> list[dict]:
+    def item(name, value, unit, level, tone, state):
+        if value is None:
+            tone, state = "neu", "数据不足"
+        return {"name": name, "value": value, "unit": unit, "level": level, "tone": tone, "state": state}
+
+    out = [
+        item("银行体系总结余", agg_pct, "% 分位", "≥70 充裕 · ≤20 偏紧",
+             "pos" if (agg_pct or 0) >= 70 else "neg" if (agg_pct or 0) <= 20 else "neu",
+             "充裕" if (agg_pct or 0) >= 70 else "偏紧" if (agg_pct or 0) <= 20 else "中性"),
+        item("HIBOR 1M", hibor_1m, "%", "2.5 以下宽松 · 3.5 以上偏紧",
+             "pos" if (hibor_1m or 0) < 2.5 else "neg" if (hibor_1m or 0) >= 3.5 else "neu",
+             "宽松" if (hibor_1m or 0) < 2.5 else "偏紧" if (hibor_1m or 0) >= 3.5 else "中性"),
+        item("港美利差", spread, "pp", "负值利多港股 · 正值资金偏紧",
+             "pos" if (spread or 0) < -0.5 else "neg" if (spread or 0) >= 0 else "neu",
+             "利多" if (spread or 0) < -0.5 else "利空" if (spread or 0) >= 0 else "中性"),
+        item("美债 10Y", us10, "%", "4.5 以上压制估值 · 3.5 以下友好",
+             "pos" if (us10 or 0) < 3.5 else "neg" if (us10 or 0) >= 4.5 else "neu",
+             "友好" if (us10 or 0) < 3.5 else "高压" if (us10 or 0) >= 4.5 else "中性"),
+        item("2s10s 曲线", curve, "pp", "0 以下倒挂 · 0 以上正常",
+             "neg" if (curve or 0) < 0 else "pos", "倒挂" if (curve or 0) < 0 else "正常"),
+        item("USD/HKD", usdhkd, "", "7.83 以上弱方 · 7.78 以下强方",
+             "neg" if (usdhkd or 0) >= 7.83 else "pos" if (usdhkd or 0) <= 7.78 else "neu",
+             "弱方" if (usdhkd or 0) >= 7.83 else "强方" if (usdhkd or 0) <= 7.78 else "中性"),
+        item("VIX", vix, "", "20 以下平静 · 30 以上恐慌",
+             "pos" if (vix or 0) < 20 else "neg" if (vix or 0) >= 30 else "neu",
+             "平静" if (vix or 0) < 20 else "恐慌" if (vix or 0) >= 30 else "抬升"),
+        item("港股风险溢价", erp, "pp", "4 以上有吸引力 · 2 以下偏贵",
+             "pos" if (erp or 0) >= 4 else "neg" if (erp or 0) < 2 else "neu",
+             "有吸引力" if (erp or 0) >= 4 else "偏贵" if (erp or 0) < 2 else "中性"),
+    ]
+    return out
+
+
 def macro_dashboard() -> dict:
     hsi = index_rows("HSI", 260)
     qdate = latest_quote_date()
@@ -86,6 +184,20 @@ def macro_dashboard() -> dict:
     sb = query("SELECT date,net FROM flows ORDER BY date DESC LIMIT 20")
     south20 = sum((r["net"] or 0) for r in sb) if sb else None
     bb = market_summary(90)
+
+    try:
+        ensure_index_valuation()
+    except Exception:
+        pass
+    pe_points = index_pe_points("HSI")
+    hsi_pe = pe_points[-1]["pe"] if pe_points else None
+    hsi_pe_pct = percentile_rank([p["pe"] for p in pe_points[-120:]], hsi_pe) if hsi_pe else None
+    erp_hist = erp_points("HSI")[-120:]
+    hsi_erp = erp_hist[-1]["erp"] if erp_hist else None
+    hsi_erp_pct = percentile_rank([e["erp"] for e in erp_hist[-36:]], hsi_erp) if hsi_erp is not None else None
+    liquidity = _liquidity(agg_pct, spread, usdhkd, vix, south20)
+    thresholds = _thresholds(agg_pct, hibor_1m, spread, us10, curve, usdhkd, vix,
+                             hsi_erp if hsi_erp is not None else erp)
 
     # ---- 六因子宏观温度 ----
     def read(text: str, tone: str) -> dict:
@@ -125,6 +237,15 @@ def macro_dashboard() -> dict:
         narrative.append(f"USD/HKD {usdhkd:.4f}，距弱方兑换保证 7.85 约 {abs(7.85-usdhkd)*100:.1f} pips；关注金管局流动性操作与南向资金。")
     if erp is not None:
         narrative.append(f"港股盈利收益率中位数 {earnings_yield:.1f}%，相对美债 10Y 的风险溢价 {erp:+.1f}pp；估值提供缓冲，但需资金面配合。")
+    if liquidity.get("score") is not None:
+        tight = [f["label"] for f in liquidity["factors"] if f["score"] is not None and f["score"] < 40]
+        narrative.append(
+            f"流动性温度 {liquidity['score']:.0f}/100（{liquidity['state']}）"
+            + (f"，主要拖累：{'、'.join(tight[:3])}。" if tight else "，各分项未见明显收紧。")
+        )
+    if hsi_erp is not None:
+        narrative.append(f"恒指盈利收益率相对美债10Y 的溢价 {hsi_erp:+.2f}pp（近3年 {hsi_erp_pct or 0:.0f}% 分位），"
+                         f"恒指 PE {hsi_pe:.2f} 倍（{hsi_pe_pct or 0:.0f}% 分位）。")
 
     return {
         "as_of": _snap("HIBOR_1M")["date"] if _snap("HIBOR_1M") else None,
@@ -138,6 +259,10 @@ def macro_dashboard() -> dict:
             "hkd_offer": hkd_offer, "hkd_bid": hkd_bid, "earnings_yield": earnings_yield,
             "erp": erp, "median_pe": pe, "south20": south20,
             "buyback20": bb.get("d20_amount"), "ratio_bps": bb.get("ratio_bps"),
+            "hsi_pe": hsi_pe, "hsi_pe_pct": hsi_pe_pct,
+            "hsi_erp": hsi_erp, "hsi_erp_pct": hsi_erp_pct,
+            "liquidity": liquidity,
+            "thresholds": thresholds,
         },
         "signals": signals,
         "series": {
@@ -148,6 +273,9 @@ def macro_dashboard() -> dict:
             "vix": _series("VIX", 300),
             "usdhkd": _series("USDHKD", 300),
             "hsi": [{"date": r["date"], "value": r["close"]} for r in hsi[-260:]],
+            "erp": erp_hist,
+            "south": _south_series(60),
+            "buyback_flow": _buyback_flow(bb.get("series") or [], 60),
         },
         "hibor_curve": {
             "labels": [label for _, label in TENORS],

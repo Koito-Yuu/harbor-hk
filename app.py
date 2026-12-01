@@ -9,6 +9,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from analytics.buyback import buyback_rows, calendar, market_summary, stock_history, stock_stats
 from analytics.common import latest_quote_date, latest_trade_date, market_status
+from analytics.financials import stock_financials
 from analytics.holders import refresh_state as holders_refresh_state
 from analytics.holders import screen_holders, start_refresh as start_holders_refresh
 from analytics.macro import macro_dashboard
@@ -17,6 +18,7 @@ from analytics.screener import screen
 from analytics.shortsell import short_ranking, short_summary, stock_short, hedge_signals, latest_short_date
 from analytics.signals import build_signal_center
 from analytics.stock import stock_detail
+from analytics.valuation import valuation_dashboard
 from config import APP_NAME, APP_VERSION, CORE, INDICES, OSS_CREDITS, PORT, SHORT_START, SOURCES, STATIC_DIR
 from db import get_meta, init_db, query, table_count
 from ingest.macro_market import ensure_macro
@@ -219,6 +221,25 @@ def api_shareholders(code):
     except Exception as exc:
         traceback.print_exc()
         return fail(f"股东数据失败: {exc}")
+
+
+@app.route("/api/stocks/<code>/financials")
+def api_stock_financials(code):
+    try:
+        code = "".join(ch for ch in code if ch.isdigit()).zfill(5)
+        return ok(stock_financials(code))
+    except Exception as exc:
+        traceback.print_exc()
+        return fail(f"财务历史数据失败: {exc}")
+
+
+@app.route("/api/valuation")
+def api_valuation():
+    try:
+        return ok(cached("valuation", (), valuation_dashboard))
+    except Exception as exc:
+        traceback.print_exc()
+        return fail(f"指数估值数据失败: {exc}")
 
 
 @app.route("/api/holders")
