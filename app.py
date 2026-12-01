@@ -103,6 +103,8 @@ def cached(kind: str, params, fn):
 def add_headers(resp):
     if request.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
+    elif request.path == "/":
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 

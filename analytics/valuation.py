@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 import statistics
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import requests
@@ -18,6 +20,8 @@ INDEX_SOURCES = {
     "HSCEI": ("hscei", "恒生国企指数"),
 }
 _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"}
+_token_lock = threading.Lock()
+_token_cache: tuple[str, str] | None = None
 
 
 def _num(text) -> float | None:
@@ -74,6 +78,69 @@ def _fetch_table(slug: str) -> list[dict]:
     return sorted(out, key=lambda x: x["date"])
 
 
+def _legulegu_token() -> str:
+    global _token_cache
+    today = datetime.now().date().isoformat()
+    with _token_lock:
+        if _token_cache and _token_cache[0] == today:
+            return _token_cache[1]
+        import py_mini_racer
+        from akshare.stock_feature.stock_a_pe_and_pb import hash_code
+
+        js = py_mini_racer.MiniRacer()
+        js.eval(hash_code)
+        token = js.call("hex", today).lower()
+        _token_cache = (today, token)
+        return token
+
+
+def _fetch_akshare_pe(code: str, token: str | None = None) -> list[dict]:
+    """通过 AKShare 同源的乐咕接口读取指数市盈率；HSI/HSCEI 支持完整历史。"""
+    from akshare.stock_feature.stock_a_pe_and_pb import get_cookie_csrf
+
+    token = token or _legulegu_token()
+    resp = requests.get(
+        "https://legulegu.com/api/stockdata/index-basic-pe",
+        params={"token": token, "indexCode": code},
+        timeout=25,
+        **get_cookie_csrf(url="https://legulegu.com/stockdata/sz50-ttm-lyr"),
+    )
+    resp.raise_for_status()
+    data = (resp.json() or {}).get("data") or []
+    out = {}
+    for item in data:
+        date = str(item.get("date") or "")[:7]
+        pe = item.get("addLyrPe") or item.get("lyrPe") or item.get("ttmPe")
+        try:
+            pe = float(pe)
+        except (TypeError, ValueError):
+            continue
+        if date and 0 < pe < 200:
+            out[date] = round(pe, 4)
+    return [{"date": d, "pe": out[d]} for d in sorted(out)]
+
+
+def _fetch_monthly_closes(code: str) -> dict[str, float]:
+    try:
+        import akshare as ak
+        import pandas as pd
+
+        df = ak.stock_hk_index_daily_sina(symbol=code)
+        if df is None or df.empty:
+            return {}
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        df["close"] = pd.to_numeric(df["close"], errors="coerce")
+        df = df.dropna(subset=["date", "close"]).sort_values("date")
+        grouped = df.groupby(df["date"].dt.strftime("%Y-%m"))["close"].last()
+        return {str(k): float(v) for k, v in grouped.items() if v and v > 0}
+    except Exception:
+        rows = query(
+            "SELECT date, close FROM indices WHERE code=? AND close>0 ORDER BY date",
+            (code,),
+        )
+        return {str(r["date"])[:7]: r["close"] for r in rows}
+
+
 def ensure_index_valuation(force: bool = False) -> None:
     last = get_meta("index_valuation_last") or {}
     if not force and isinstance(last, dict):
@@ -84,25 +151,47 @@ def ensure_index_valuation(force: bool = False) -> None:
         except (TypeError, ValueError):
             pass
     changed = False
-    for code, (slug, _) in INDEX_SOURCES.items():
-        try:
-            rows = _fetch_table(slug)
-        except Exception:
-            continue
-        if len(rows) < 10:
-            continue
-        conn = get_conn()
-        conn.execute("DELETE FROM index_valuation WHERE code=?", (code,))
-        conn.executemany(
-            "INSERT OR REPLACE INTO index_valuation(code,date,close,pe) VALUES(?,?,?,?)",
-            [(code, r["date"], r["close"], r["pe"]) for r in rows],
-        )
-        conn.commit()
-        changed = True
+    try:
+        token = _legulegu_token()
+    except Exception:
+        token = None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pe_futures = {
+            code: (pool.submit(_fetch_akshare_pe, code, token) if token else pool.submit(_fetch_table, slug))
+            for code, (slug, _) in INDEX_SOURCES.items()
+        }
+        close_futures = {code: pool.submit(_fetch_monthly_closes, code) for code in INDEX_SOURCES}
+        for code, (slug, _) in INDEX_SOURCES.items():
+            rows = []
+            try:
+                rows = pe_futures[code].result()
+            except Exception:
+                rows = []
+            if len(rows) < 10:
+                try:
+                    rows = _fetch_table(slug)
+                except Exception:
+                    rows = []
+            if len(rows) < 10:
+                continue
+            try:
+                closes = close_futures[code].result()
+            except Exception:
+                closes = {}
+            for r in rows:
+                r["close"] = closes.get(r["date"])
+            conn = get_conn()
+            conn.execute("DELETE FROM index_valuation WHERE code=?", (code,))
+            conn.executemany(
+                "INSERT OR REPLACE INTO index_valuation(code,date,close,pe) VALUES(?,?,?,?)",
+                [(code, r["date"], r.get("close"), r["pe"]) for r in rows],
+            )
+            conn.commit()
+            changed = True
     if changed:
         set_meta("index_valuation_last", {
             "finished_at": now_str(),
-            "source": "legulegu.com",
+            "source": "akshare · legulegu index-basic-pe + sina daily",
             "rows": {
                 code: query_one("SELECT COUNT(*) n FROM index_valuation WHERE code=?", (code,))["n"]
                 for code in INDEX_SOURCES
@@ -375,7 +464,7 @@ def _notes(blocks: dict, market: dict) -> list[dict]:
         out.append({
             "tone": "neu" if (hsi.get("pe_pct_10y") or 0) < 70 else "warn",
             "title": "恒指估值位置",
-            "text": f"PE(TTM) {hsi['pe']:.2f} 倍，近10年 {hsi.get('pe_pct_10y') or 0:.0f}% 分位；"
+            "text": f"PE {hsi['pe']:.2f} 倍，近10年 {hsi.get('pe_pct_10y') or 0:.0f}% 分位；"
                     f"盈利收益率 {hsi.get('earnings_yield') or 0:.2f}%。",
         })
     if hsi.get("erp") is not None:
@@ -422,7 +511,7 @@ def valuation_dashboard() -> dict:
     market = _market_cross_section()
     return {
         "as_of": market.get("as_of"),
-        "source": "legulegu.com（恒指 PE 月度历史）· 本地行情横截面",
+        "source": "akshare · legulegu index-basic-pe + sina daily",
         "indices": [blocks["HSI"], blocks["HSCEI"], tech],
         "perf": _perf_series(),
         "market": market,

@@ -65,6 +65,10 @@
     holderRefreshTimer: null,
     stockCode: null,
     screenerPreset: 'all',
+    screenerPage: 1,
+    screenerPageSize: 20,
+    screenerSort: 'yield',
+    screenerSortDir: 'desc',
     syncTimer: null,
     syncRunning: false,
     searchTimer: null,
@@ -1146,28 +1150,32 @@
   function renderSouthBuyback(d) {
     const south = d.series?.south || [];
     const bb = d.series?.buyback_flow || [];
-    const dates = (bb.length ? bb : south).map(r => r.date);
     const smap = Object.fromEntries(south.map(r => [r.date, r]));
     const bmap = Object.fromEntries(bb.map(r => [r.date, r]));
-    const cum = dates.map(x => smap[x] ? +smap[x].cum.toFixed(1) : null);
-    const amount = dates.map(x => bmap[x] ? +bmap[x].amount.toFixed(1) : null);
-    const ma20 = dates.map(x => bmap[x] && bmap[x].ma20 != null ? +bmap[x].ma20.toFixed(1) : null);
+    const dates = [...new Set([...south.map(r => r.date), ...bb.map(r => r.date)])].sort();
+    let lastCum = null;
+    const cum = dates.map(date => {
+      if (smap[date]) lastCum = smap[date].cum;
+      return lastCum == null ? null : +lastCum.toFixed(1);
+    });
+    const amount = dates.map(date => (bmap[date] ? +bmap[date].amount.toFixed(1) : null));
+    const ma20 = dates.map(date => (bmap[date] && bmap[date].ma20 != null ? +bmap[date].ma20.toFixed(1) : null));
     const c = chart('chartSouthBuyback');
     if (!c) return;
     c.setOption({
       animationDuration: 600,
-      grid: { left: 8, right: 8, top: 36, bottom: 6, containLabel: true },
-      legend: { top: 0, left: 'center', itemGap: 16, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
+      grid: { left: 8, right: 10, top: 40, bottom: 6, containLabel: true },
+      legend: { top: 0, left: 'center', itemGap: 18, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 10.5 } },
       tooltip: tip({
         trigger: 'axis',
         formatter: ps => {
           if (!ps.length) return '';
           const i = ps[0].dataIndex;
           const date = dates[i];
-          const sRow = smap[date] || {};
+          const sRow = smap[date];
           return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:3px">${date}</div>
             <div>南向累计净流入 <b style="font-family:${MONO};color:${C.accent}">${num(cum[i], 1)} 亿</b></div>
-            <div>当日南向 <b style="font-family:${MONO};color:${(sRow.net || 0) >= 0 ? C.up : C.down}">${num(sRow.net, 1)} 亿</b></div>
+            <div>当日南向净流入 <b style="font-family:${MONO};color:${(sRow?.net || 0) >= 0 ? C.up : C.down}">${sRow ? num(sRow.net, 1) : '—'} 亿</b></div>
             <div>回购金额 <b style="font-family:${MONO};color:${C.gold}">${num(amount[i], 1)} 亿</b></div>`;
         },
       }),
@@ -1178,25 +1186,26 @@
       ],
       series: [
         {
-          name: '南向累计', type: 'line', data: cum, showSymbol: false, smooth: true,
-          lineStyle: { color: C.accent, width: 1.8 },
+          name: '南向累计净流入 (亿)', type: 'line', data: cum, showSymbol: false, smooth: true, connectNulls: true,
+          lineStyle: { color: C.accent, width: 2 },
+          itemStyle: { color: C.accent },
           areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: rgba(C.accent, .18) }, { offset: 1, color: rgba(C.accent, 0) },
+            { offset: 0, color: rgba(C.accent, .2) }, { offset: 1, color: rgba(C.accent, 0) },
           ]) },
         },
         {
-          name: '回购金额', type: 'bar', yAxisIndex: 1, data: amount, barWidth: '46%',
+          name: '回购金额 (亿)', type: 'bar', yAxisIndex: 1, data: amount, barWidth: '46%',
           itemStyle: { color: rgba(C.gold, .55), borderRadius: [2, 2, 0, 0] },
         },
         {
-          name: '回购20日均', type: 'line', yAxisIndex: 1, data: ma20, showSymbol: false, smooth: true,
-          lineStyle: { color: C.violet, width: 1, type: 'dashed' }, itemStyle: { color: C.violet },
+          name: '回购20日均 (亿)', type: 'line', yAxisIndex: 1, data: ma20, showSymbol: false, smooth: true, connectNulls: true,
+          lineStyle: { color: C.violet, width: 1.1, type: 'dashed' }, itemStyle: { color: C.violet },
         },
       ],
     }, true);
     const net20 = south.slice(-20).reduce((a, b) => a + (b.net || 0), 0);
     const bb20 = bb.slice(-20).reduce((a, b) => a + (b.amount || 0), 0);
-    const latestCum = cum[cum.length - 1];
+    const latestCum = cum.filter(v => v != null).slice(-1)[0];
     $('#southBuybackFoot').innerHTML = `
       <span>南向60日累计 <b>${num(latestCum, 1)} 亿</b></span>
       <span>南向20日 <b class="${net20 >= 0 ? 'up' : 'down'}">${net20 >= 0 ? '+' : ''}${num(net20, 1)} 亿</b></span>
@@ -1298,12 +1307,13 @@
     const hscei = valuationBlock(d, 'HSCEI');
     const tech = valuationBlock(d, 'HSTECH');
     const m = d.market || {};
+    const hcWindow = hscei.months >= 24 ? `近${Math.round(hscei.months / 12)}年` : `近${hscei.months || 0}个月`;
     $('#valuationAsOf').textContent = d.as_of ? `截至 ${d.as_of}` : '—';
     $('#valuationKpis').innerHTML = [
-      kpi('恒指 PE(TTM)', num(hsi.pe, 2), '倍', `近10年 ${num(hsi.pe_pct_10y, 0)}% 分位`),
+      kpi('恒指 PE', num(hsi.pe, 2), '倍', `近10年 ${num(hsi.pe_pct_10y, 0)}% 分位`),
       kpi('恒指盈利收益率', num(hsi.earnings_yield, 2), '%', `EPS 同比 ${pct(hsi.eps_yoy, 1)}`),
       kpi('恒指风险溢价', num(hsi.erp, 2), 'pp', `美债10Y ${num(hsi.erp_us10, 2)}% · 近3年 ${num(hsi.erp_pct_3y, 0)}% 分位`),
-      kpi('国企指数 PE', num(hscei.pe, 2), '倍', hscei.has_pe ? `近${hscei.months || 20}个月 ${num(hscei.pe_pct_all, 0)}% 分位` : '历史样本不足'),
+      kpi('国企指数 PE', num(hscei.pe, 2), '倍', hscei.has_pe ? `${hcWindow} ${num(hscei.pe_pct_all, 0)}% 分位` : '历史样本不足'),
       kpi('全市场 PE 中位', num(m.pe_median, 1), '倍', `PB 中位 ${num(m.pb_median, 2)} · 盈利收益率 ${num(m.earnings_yield, 2)}%`),
     ].join('');
     renderIndexPe(d, hsi, hscei);
@@ -1320,12 +1330,12 @@
     setTimeout(resizeCharts, 60);
   }
 
-  function renderIndexPe(d, hsi, hscei) {
+  function renderIndexPe(d, hsi) {
     const c = chart('chartIndexPe');
     if (!c) return;
     const months = state.valuationRange === '5y' ? 60 : state.valuationRange === '10y' ? 120 : null;
-    const hsiPts = months ? (hsi.points || []).slice(-months) : (hsi.points || []);
-    const hsceiPts = months ? (hscei.points || []).slice(-months) : (hscei.points || []);
+    const points = (hsi.points || []).filter(p => p.pe != null && Number.isFinite(p.pe));
+    const hsiPts = months ? points.slice(-months) : points;
     if (!hsiPts.length) {
       c.clear();
       $('#valuationPeFoot').innerHTML = '<span>指数 PE 历史暂不可用</span>';
@@ -1333,67 +1343,81 @@
     }
     const dates = hsiPts.map(p => p.date);
     const vals = hsiPts.map(p => +p.pe.toFixed(2));
-    const peVals = hsiPts.map(p => p.pe);
-    const band = {
-      p20: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .2))],
-      p50: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .5))],
-      p80: [...peVals].sort((a, b) => a - b)[Math.max(0, Math.floor(peVals.length * .8))],
+    const peVals = [...vals].sort((a, b) => a - b);
+    const q = q => {
+      if (!peVals.length) return null;
+      const pos = (peVals.length - 1) * q;
+      const lo = Math.floor(pos), hi = Math.min(lo + 1, peVals.length - 1);
+      return peVals[lo] + (peVals[hi] - peVals[lo]) * (pos - lo);
     };
-    const hcMap = Object.fromEntries(hsceiPts.map(p => [p.date, p.pe]));
-    const hcVals = dates.map(x => hcMap[x] != null ? +hcMap[x].toFixed(2) : null);
+    const band = { p20: q(.2), p50: q(.5), p80: q(.8) };
+    const last = vals[vals.length - 1];
+    const lastPoint = hsiPts[hsiPts.length - 1];
     const labelFmt = state.valuationRange === 'all' ? v => String(v).slice(0, 4) : v => String(v).slice(2);
     c.setOption({
-      animationDuration: 650,
-      grid: { left: 8, right: 14, top: 40, bottom: 6, containLabel: true },
-      legend: { top: 2, left: 'center', itemGap: 16, itemWidth: 10, itemHeight: 6, textStyle: { color: C.muted, fontSize: 11 } },
+      animationDuration: 700,
+      grid: { left: 10, right: 26, top: 30, bottom: 8, containLabel: true },
       tooltip: tip({
+        axisPointer: { type: 'line', lineStyle: { color: rgba(C.cyan, .35), width: 1 } },
         formatter: ps => {
           if (!ps.length) return '';
           const i = ps[0].dataIndex;
-          let s = `<div style="font-size:11px;color:${C.muted};margin-bottom:4px">${dates[i]}</div>`;
-          s += `<div>恒指 PE <b style="font-family:${MONO};color:${C.accent}">${num(vals[i], 2)}</b></div>`;
-          if (hcVals[i] != null) s += `<div>国企 PE <b style="font-family:${MONO};color:${C.cyan}">${num(hcVals[i], 2)}</b></div>`;
-          return s;
+          const p = hsiPts[i] || {};
+          const ey = vals[i] ? 100 / vals[i] : null;
+          return `<div style="font-size:10.5px;color:${C.muted};margin-bottom:4px">${dates[i]}</div>
+            <div>恒指 PE <b style="font-family:${MONO};color:${C.cyan}">${num(vals[i], 2)}</b></div>
+            <div>盈利收益率 <b style="font-family:${MONO};color:${C.text}">${num(ey, 2)}%</b></div>
+            ${p.close ? `<div>指数点位 <b style="font-family:${MONO};color:${C.muted}">${num(p.close, 0)}</b></div>` : ''}`;
         },
       }),
       xAxis: Object.assign(axisX(dates), {
         axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, hideOverlap: true, formatter: labelFmt },
+        axisPointer: { show: true, label: { backgroundColor: C.tooltipBorder, color: C.tooltipText, fontSize: 10 } },
       }),
-      yAxis: axisY({ axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, formatter: v => num(v, 0) } }),
-      series: [
-        {
-          name: '恒指 PE', type: 'line', data: vals, showSymbol: false, smooth: true,
-          lineStyle: { color: C.accent, width: 1.8 },
-          areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: rgba(C.accent, .16) }, { offset: 1, color: rgba(C.accent, 0) },
-          ]) },
-          markLine: {
-            silent: true, symbol: 'none',
-            label: { color: C.dim, fontSize: 9.5, formatter: p => `${p.name} ${num(p.value, 1)}` },
-            lineStyle: { type: 'dashed', width: 1, opacity: .55 },
-            data: [
-              { yAxis: band.p20, name: 'P20', lineStyle: { color: C.down } },
-              { yAxis: band.p50, name: '中位', lineStyle: { color: C.gold } },
-              { yAxis: band.p80, name: 'P80', lineStyle: { color: C.up } },
-            ],
+      yAxis: axisY({
+        splitNumber: 4,
+        axisLabel: { color: C.dim, fontSize: 10.5, fontFamily: MONO, formatter: v => num(v, 0) },
+      }),
+      series: [{
+        name: '恒指 PE', type: 'line', data: vals, showSymbol: false, smooth: .35,
+        lineStyle: { color: C.cyan, width: 2.1, shadowColor: rgba(C.cyan, .28), shadowBlur: 10 },
+        itemStyle: { color: C.cyan },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: rgba(C.cyan, .2) }, { offset: .65, color: rgba(C.cyan, .04) }, { offset: 1, color: rgba(C.cyan, 0) },
+        ]) },
+        markArea: {
+          silent: true,
+          itemStyle: { color: rgba(C.cyan, .055) },
+          label: {
+            show: true, position: 'insideTop', color: C.dim, fontSize: 9.5, fontFamily: MONO,
+            formatter: `合理区间 ${num(band.p20, 1)}–${num(band.p80, 1)}x`,
           },
-          markPoint: {
-            symbol: 'circle', symbolSize: 7, label: { show: false },
-            itemStyle: { color: C.accent, borderColor: C.panel, borderWidth: 2 },
-            data: [{ coord: [dates[dates.length - 1], vals[vals.length - 1]] }],
+          data: [[{ yAxis: band.p20 }, { yAxis: band.p80 }]],
+        },
+        markLine: {
+          silent: true, symbol: 'none',
+          label: { position: 'insideEndTop', color: C.dim, fontSize: 9.5, formatter: `中位 ${num(band.p50, 1)}x` },
+          lineStyle: { color: rgba(C.muted, .5), type: 'dashed', width: 1 },
+          data: [{ yAxis: band.p50 }],
+        },
+        markPoint: {
+          symbol: 'circle', symbolSize: 8,
+          itemStyle: { color: C.cyan, borderColor: C.panel, borderWidth: 2 },
+          label: {
+            show: true, position: 'top', distance: 8,
+            color: C.text, fontSize: 10, fontFamily: MONO, fontWeight: 500,
+            formatter: `当前 ${num(last, 1)}x`,
           },
+          data: [{ coord: [dates[dates.length - 1], last] }],
         },
-        {
-          name: '国企 PE', type: 'line', data: hcVals, showSymbol: false, smooth: true,
-          lineStyle: { color: C.cyan, width: 1.4 },
-        },
-      ],
+      }],
     }, true);
     $('#valuationPeFoot').innerHTML = `
-      <span>最新 <b>${num(hsi.pe, 2)} 倍</b></span>
-      <span>区间 P20 / 中位 / P80 <b>${num(band.p20, 1)} / ${num(band.p50, 1)} / ${num(band.p80, 1)}</b></span>
+      <span>最新 <b>${num(last, 2)} 倍</b></span>
       <span>历史分位 <b>${num(hsi.pe_pct_10y, 0)}%</b>（近10年）</span>
-      <span>样本 <b>${hsiPts.length} 个月</b></span>`;
+      <span>合理区间 <b>${num(band.p20, 1)}–${num(band.p80, 1)}x</b></span>
+      <span>中位 <b>${num(band.p50, 1)}x</b></span>
+      <span>样本 <b>${hsiPts.length} 个月</b>${lastPoint?.date ? ` · 至 ${lastPoint.date}` : ''}</span>`;
   }
 
   function renderValuationTable(hsi, hscei, tech) {
@@ -1422,7 +1446,7 @@
         ${row('恒生科技', Object.assign({ price: tech.price, code: 'HSTECH' }, tech.price || {}), true)}
       </tbody></table>
       <div class="valuation-table-foot">
-        <span>恒指分位基于 1973 年以来月度 PE，国企指数仅近 ${hscei.months || 20} 个月样本。</span>
+        <span>恒指分位基于 1973 年以来月度 PE，国企指数覆盖 2001 年以来；恒生科技暂无 PE 历史。</span>
         <span>低分位（绿）代表相对便宜，高分位（红）代表相对昂贵。</span>
       </div>`;
   }
@@ -2756,10 +2780,59 @@
   }
 
   /* ---------------- screener ---------------- */
+  const SCREENER_SORT = {
+    price: r => r.price,
+    change: r => r.change_pct,
+    pe: r => (r.pe != null && r.pe > 0 ? r.pe : null),
+    pb: r => (r.pb != null && r.pb > 0 ? r.pb : null),
+    div: r => r.dividend_yield,
+    yield: r => r.buyback_cap,
+    days: r => r.buyback_days,
+    premium: r => r.premium,
+    mcap: r => r.market_cap,
+    pos52: r => r.pos52,
+  };
+  const SCREENER_DESC = {
+    price: true, change: true, pe: false, pb: false, div: true, yield: true,
+    days: true, premium: false, mcap: true, pos52: false,
+  };
+
+  function sortedScreenerRows(rows) {
+    const key = state.screenerSort;
+    const get = SCREENER_SORT[key] || SCREENER_SORT.yield;
+    const dir = state.screenerSortDir === 'asc' ? 1 : -1;
+    return rows.slice().sort((a, b) => {
+      const va = get(a), vb = get(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return va === vb ? 0 : (va > vb ? dir : -dir);
+    });
+  }
+
+  function screenerPageButtons(cur, total) {
+    if (total <= 1) return '';
+    const nums = new Set([1, total, cur - 1, cur, cur + 1]);
+    if (cur <= 3) [2, 3, 4].forEach(n => nums.add(n));
+    if (cur >= total - 2) [total - 1, total - 2, total - 3].forEach(n => nums.add(n));
+    const list = [...nums].filter(n => n >= 1 && n <= total).sort((a, b) => a - b);
+    let out = '';
+    list.forEach((n, i) => {
+      if (i && n - list[i - 1] > 1) out += '<span class="pager-gap">…</span>';
+      out += `<button class="pager-btn ${n === cur ? 'on' : ''}" data-screener-page="${n}">${n}</button>`;
+    });
+    return out;
+  }
+
   async function loadScreener(preset) {
     const p = preset || state.screenerPreset || 'all';
+    if (p !== state.screenerPreset) {
+      state.screenerSort = 'yield';
+      state.screenerSortDir = 'desc';
+    }
     state.screenerPreset = p;
-    const params = new URLSearchParams({ preset: p, limit: '300' });
+    state.screenerPage = 1;
+    const params = new URLSearchParams({ preset: p, limit: '3000' });
     const read = (id) => { const el = $(id); return el ? el.value.trim() : ''; };
     const map = {
       mcap_min: '#fMcap', pe_max: '#fPe', pb_max: '#fPb', div_min: '#fDiv',
@@ -2814,21 +2887,37 @@
       loadScreener(b.dataset.preset);
     }));
 
+    const allRows = sortedScreenerRows(state.screenerRows || d.rows || []);
+    const total = allRows.length;
+    const pageSize = state.screenerPageSize;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    state.screenerPage = Math.max(1, Math.min(state.screenerPage || 1, pages));
+    const page = state.screenerPage;
+    const start = (page - 1) * pageSize;
+    const rows = allRows.slice(start, start + pageSize);
+    const sortArrow = key => state.screenerSort === key
+      ? ` class="sortable sorted" data-dir="${state.screenerSortDir}"`
+      : ' class="sortable"';
     $('#screenerSummary').innerHTML = `
-      <span>命中 <b>${d.count}</b> 只</span><span>展示前 <b>${d.rows.length}</b> 只</span>
+      <span>命中 <b>${total}</b> 只</span>
+      <span>第 <b>${page}</b> / ${pages} 页</span>
+      <span>显示 ${total ? start + 1 : 0}–${Math.min(start + pageSize, total)} 条</span>
       <span>点击列头排序</span>`;
-    if (!d.rows.length) {
+    if (!total) {
       $('#screenerTable').innerHTML = '<div class="empty"><b>没有符合条件的标的</b><span>尝试放宽 PE/PB/回购天数条件</span></div>';
       return;
     }
     $('#screenerTable').innerHTML = `<table class="data-table">
       <thead><tr>
-        <th class="l">#</th><th class="l sortable">股票</th><th class="l sortable">标签</th>
-        <th class="sortable">现价</th><th class="sortable">涨跌</th><th class="sortable">PE</th><th class="sortable">PB</th><th class="sortable">股息率</th>
-        <th class="sortable">回购占市值</th><th class="sortable">回购天数</th><th class="sortable">现价/均价</th><th class="sortable">市值</th><th class="sortable">52W位置</th>
+        <th class="l">#</th><th class="l">股票</th><th class="l">标签</th>
+        <th${sortArrow('price')} data-key="price">现价</th><th${sortArrow('change')} data-key="change">涨跌</th>
+        <th${sortArrow('pe')} data-key="pe">PE</th><th${sortArrow('pb')} data-key="pb">PB</th>
+        <th${sortArrow('div')} data-key="div">股息率</th><th${sortArrow('yield')} data-key="yield">回购占市值</th>
+        <th${sortArrow('days')} data-key="days">回购天数</th><th${sortArrow('premium')} data-key="premium">现价/均价</th>
+        <th${sortArrow('mcap')} data-key="mcap">市值</th><th${sortArrow('pos52')} data-key="pos52">52W位置</th>
       </tr></thead>
-      <tbody>${d.rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
-        <td class="l"><span class="rank-no ${i < 3 ? 'top' : ''}">${i + 1}</span></td>
+      <tbody>${rows.map((r, i) => `<tr class="clickable" data-code="${esc(r.code)}">
+        <td class="l"><span class="rank-no ${start + i < 3 ? 'top' : ''}">${start + i + 1}</span></td>
         <td class="l"><div class="name">${esc(r.name)}</div><div class="code">${esc(r.code)}.HK · ${esc(r.sector)}</div></td>
         <td class="l">${(r.tags || []).map(t => tag(t, t.includes('回购') ? 'gold' : t.includes('低') || t.includes('破净') ? 'green' : t.includes('股息') ? 'blue' : '')).join('')}</td>
         <td data-v="${r.price}">${num(r.price, 2)}</td><td data-v="${r.change_pct}" class="${cls(r.change_pct)}">${pct(r.change_pct)}</td>
@@ -2839,8 +2928,32 @@
         <td data-v="${r.premium}" class="${r.premium != null && r.premium < 0 ? 'em' : 'soft'}">${pct(r.premium, 1)}</td>
         <td data-v="${r.market_cap}">${mcap(r.market_cap)}</td>
         <td data-v="${r.pos52}">${num(r.pos52, 0)}%</td>
-      </tr>`).join('')}</tbody></table>`;
+      </tr>`).join('')}</tbody></table>
+      <div class="screener-pager">
+        <div class="pager-controls">
+          <button class="mini-btn" data-screener-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+          <span class="pager-nums">${screenerPageButtons(page, pages)}</span>
+          <button class="mini-btn" data-screener-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button>
+        </div>
+        <label class="pager-size">每页
+          <select id="screenerPageSize">
+            ${[20, 30, 50].map(n => `<option value="${n}" ${n === pageSize ? 'selected' : ''}>${n}</option>`).join('')}
+          </select>
+        </label>
+      </div>`;
     $$('#screenerTable tr[data-code]').forEach(tr => tr.addEventListener('click', () => goto('stock', tr.dataset.code)));
+    $$('#screenerTable [data-screener-page]').forEach(btn => btn.addEventListener('click', () => {
+      const p = Number(btn.dataset.screenerPage);
+      if (!p || p === state.screenerPage || p < 1 || p > pages) return;
+      state.screenerPage = p;
+      renderScreener(state.screener);
+      document.getElementById('screenerTable')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    $('#screenerPageSize')?.addEventListener('change', e => {
+      state.screenerPageSize = Number(e.target.value) || 20;
+      state.screenerPage = 1;
+      renderScreener(state.screener);
+    });
   }
 
   /* ---------------- shareholder screener ---------------- */
@@ -3107,6 +3220,18 @@
       if (!th) return;
       const table = th.closest('table');
       if (!table) return;
+      if (table.closest('#screenerTable') && th.dataset.key) {
+        const key = th.dataset.key;
+        if (state.screenerSort === key) {
+          state.screenerSortDir = state.screenerSortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.screenerSort = key;
+          state.screenerSortDir = SCREENER_DESC[key] ? 'desc' : 'asc';
+        }
+        state.screenerPage = 1;
+        if (state.screener) renderScreener(state.screener);
+        return;
+      }
       const idx = Array.from(th.parentNode.children).indexOf(th);
       const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
       th.parentNode.querySelectorAll('th').forEach(h => { delete h.dataset.dir; h.classList.remove('sorted'); });

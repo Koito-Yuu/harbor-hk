@@ -182,8 +182,8 @@ SOURCES = [
         "url": "https://fred.stlouisfed.org/",
     },
     {
-        "name": "legulegu · 恒指市盈率",
-        "detail": "恒生指数月度 PE(TTM) 历史序列，用于估值分位、盈利收益率与风险溢价",
+        "name": "AKShare · 乐咕指数估值",
+        "detail": "恒生指数 / 国企指数月度 PE 历史，用于估值分位、盈利收益率与风险溢价",
         "url": "https://legulegu.com/stockdata/market/hsi",
     },
 ]

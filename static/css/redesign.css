@@ -519,8 +519,8 @@ html[data-theme="light"] body::after{
 }
 .macro-signal:nth-last-child(2){border-bottom:0}
 .macro-signal:last-child{border-bottom:0}
-.ms-top{display:flex;align-items:baseline;gap:12px;min-width:0}
-.ms-name{font-size:11.5px;color:var(--muted);letter-spacing:.02em;flex:none;min-width:88px}
+.ms-top{display:flex;align-items:baseline;gap:14px;min-width:0}
+.ms-name{font-size:14px;color:var(--text);font-weight:500;letter-spacing:.01em;flex:none;min-width:100px}
 .ms-value{
   font-family:var(--serif);
   font-size:24px;
@@ -530,12 +530,12 @@ html[data-theme="light"] body::after{
   color:var(--text);
   white-space:nowrap;
 }
-.ms-change{font-family:var(--mono);font-size:10.5px;margin-left:auto;color:var(--dim);white-space:nowrap}
+.ms-change{font-family:var(--mono);font-size:11px;margin-left:auto;color:var(--dim);white-space:nowrap}
 .ms-change.green{color:var(--down)}
 .ms-change.red{color:var(--up)}
 .ms-change.blue{color:var(--muted)}
 .ms-desc{display:flex;align-items:flex-start;gap:10px;margin-top:8px}
-.ms-desc .tag{flex:none;font-size:9px;padding:2px 7px;margin-top:1px}
+.ms-desc .tag{flex:none;font-size:9.5px;padding:2px 7px;margin-top:1px}
 .ms-desc p{font-size:11px;line-height:1.7;color:var(--dim)}
 .macro-narrative{
   display:grid;
@@ -714,6 +714,30 @@ html[data-theme="light"] body::after{
 .filter-grid{gap:12px 14px;padding-bottom:16px;border-bottom:1px dashed var(--line)}
 .screener-summary{font-size:11px;padding:13px 2px 10px}
 .screener-summary b{font-family:var(--serif);font-size:13px;font-weight:500}
+.screener-pager{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+  border-top:1px dashed var(--line);margin-top:14px;padding-top:14px;
+}
+.pager-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pager-nums{display:flex;align-items:center;gap:4px}
+.pager-btn{
+  min-width:28px;height:28px;padding:0 8px;border-radius:999px;
+  border:1px solid var(--line);background:rgba(255,255,255,.025);
+  color:var(--muted);font-family:var(--mono);font-size:10.5px;cursor:pointer;
+  transition:background .2s,border-color .2s,color .2s;
+}
+.pager-btn:hover{border-color:rgba(126,162,214,.32);color:var(--text)}
+.pager-btn.on{background:rgba(56,189,248,.12);border-color:rgba(56,189,248,.35);color:var(--cyan)}
+.pager-gap{color:var(--dim);font-size:10px;padding:0 2px}
+.mini-btn:disabled{opacity:.35;cursor:not-allowed}
+.pager-size{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--dim)}
+.pager-size select{
+  height:28px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(255,255,255,.03);color:var(--muted);font-family:var(--mono);
+  font-size:10.5px;padding:0 8px;
+}
+html[data-theme="light"] .pager-btn{background:rgba(16,27,45,.02)}
+html[data-theme="light"] .pager-size select{background:#fff}
 
 /* holder section */
 .holder-panel{margin-top:20px}.holder-ribbon{margin-bottom:30px}
@@ -1146,6 +1170,8 @@ html[data-theme="light"] .page-foot{border-color:var(--line)}
   .fin-chart-card.wide{grid-column:auto}
   .valuation-table-host{overflow-x:auto}
   .valuation-table{min-width:640px}
+  .screener-pager{gap:10px}
+  .pager-controls{width:100%}
   .macro-signals{grid-template-columns:1fr;column-gap:0}
   .macro-signal:nth-last-child(2){border-bottom:1px dashed var(--line-soft)}
   .macro-narrative{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 0}
@@ -1196,7 +1222,7 @@ html[data-theme="light"] .page-foot{border-color:var(--line)}
   .macro-narrative{grid-template-columns:1fr;gap:0}
   .macro-narrative .mn-item{padding:0 0 14px;border-right:0;border-bottom:1px dashed var(--line);margin-bottom:14px}
   .macro-narrative .mn-item:last-child{border-bottom:0;padding-bottom:0;margin-bottom:0}
-  .ms-name{min-width:74px}
+  .ms-name{min-width:84px;font-size:13px}
   .ms-value{font-size:21px}
   .toolbar .field.compact{min-width:calc(50% - 4px);flex:1}
   .toolbar .search{width:100%}
@@ -1205,6 +1231,8 @@ html[data-theme="light"] .page-foot{border-color:var(--line)}
   .toolbar .seg button{flex:1}
   .page-foot{font-size:9px;padding-bottom:8px}
   .threshold-grid{grid-template-columns:1fr}
+  .screener-pager{flex-direction:column;align-items:flex-start}
+  .pager-size{align-self:flex-end}
 }
 
 @media (prefers-reduced-motion: reduce){

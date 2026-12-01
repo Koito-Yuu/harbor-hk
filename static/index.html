@@ -14,9 +14,9 @@
 <meta name="description" content="港股市场、回购、估值与南向资金的一体化投研面板">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23070b14'/><path d='M20 68 38 44 52 58 80 26' stroke='%234ade80' stroke-width='9' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <link rel="preload" href="/static/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/css/app.css?v=5.0">
-<link rel="stylesheet" href="/static/css/theme.css?v=5.0">
-<link rel="stylesheet" href="/static/css/redesign.css?v=5.0">
+<link rel="stylesheet" href="/static/css/app.css?v=5.1">
+<link rel="stylesheet" href="/static/css/theme.css?v=5.1">
+<link rel="stylesheet" href="/static/css/redesign.css?v=5.1">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute">
@@ -316,7 +316,7 @@
       <div class="grid">
         <div class="panel span12">
           <div class="panel-head">
-            <div><span class="eyebrow">INDEX VALUATION</span><h2>恒指 PE(TTM) 与估值区间</h2></div>
+            <div><span class="eyebrow">INDEX VALUATION</span><h2>恒指 PE 与估值区间</h2></div>
             <div class="panel-tools">
               <div class="seg small" id="valuationRange">
                 <button data-r="5y">5Y</button>
@@ -358,7 +358,7 @@
         <div class="panel span7">
           <div class="panel-head"><div><span class="eyebrow">READING THE NUMBERS</span><h2>估值观察</h2></div><span class="asof">估值 × 盈利 × 利率</span></div>
           <div id="valuationNotes" class="valuation-notes"></div>
-          <div class="holder-note">恒指 PE 历史来自 legulegu 月度序列；国企指数仅有近 20 个月样本，分位按可得区间计算；恒生科技暂缺 PE 历史，展示价格位置与核心科技池估值。</div>
+          <div class="holder-note">恒指 / 国企 PE 通过 AKShare 读取乐咕月度序列（恒指自 1973 年、国企自 2001 年）；恒生科技暂缺 PE 历史，展示价格位置与核心科技池估值。PE 为静态市盈率口径。</div>
         </div>
       </div>
     </section>
@@ -423,7 +423,7 @@
         <div class="panel span12">
           <div class="panel-head"><div><span class="eyebrow">IMPLICATIONS</span><h2>对港股的含义</h2></div></div>
           <div id="macroNarrative" class="macro-narrative"></div>
-          <div class="holder-note" style="margin-top:16px">数据：HKMA、HKAB、FRED、legulegu。总结余单位为亿港元；HIBOR 为最新定盘曲线；恒指与美债10Y 按共同覆盖区间对齐。</div>
+          <div class="holder-note" style="margin-top:16px">数据：HKMA、HKAB、FRED、AKShare（乐咕估值）。总结余单位为亿港元；HIBOR 为最新定盘曲线；恒指与美债10Y 按共同覆盖区间对齐。</div>
         </div>
       </div>
     </section>
@@ -571,6 +571,6 @@
 <div class="toast" id="toast"></div>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/js/app.js?v=5.0"></script>
+<script src="/static/js/app.js?v=5.1"></script>
 </body>
 </html>
